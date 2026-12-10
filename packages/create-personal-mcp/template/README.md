@@ -107,10 +107,24 @@ The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `
 | `recent_tool_calls` | read | Recent tool calls, filtered by tool, effect, outcome, client or period |
 | `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
 | `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Runs only after you approve it in the client. A client cannot revoke itself. |
+| `create_api_key` | write | Creates a personal API key for your account. Only with `apiKeys: true`. The key is shown once. |
+| `list_api_keys` | read | API keys: ID, label, account, expiry and last use. Never the keys themselves. Only with `apiKeys: true`. |
+| `revoke_api_key` | destructive | Deletes one API key by ID or label. It stops working at once. Only with `apiKeys: true`. |
 
 Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome (`ok`, `error`, `rate_limited`, `confirmation_requested`, `approval_link_issued`, `approval_pending`, `approved_via_link`, `declined_via_link`, `declined` or `unsupported`) and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
 
 In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connection of that account stops at once. Set `adminMcp: false` in `createPersonalMcp` to turn the admin endpoint off.
+
+## Using with Muse
+
+Meta's Muse does not sign in to MCP servers with OAuth. It connects with a fixed `Authorization` header, so it needs a personal API key. Anyone who has the key can use every tool as your account until you revoke it or it expires, so keep it only in Muse's credential prompt.
+
+1. Turn API keys on in `src/index.ts`: add `apiKeys: true` to `createPersonalMcp({ ... })`. Then run `npm run check` and deploy (see "Deploy").
+2. Connect the admin endpoint `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/mcp/admin` in an MCP client that signs in with OAuth, such as Claude Code, and call `create_api_key` with a label such as `muse` and, if you like, `expires_in_days`. Copy the `key` from the result. It is not shown again.
+3. In Muse, ask it to connect to the MCP server at `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/mcp` over streamable HTTP, with the header `Authorization: Bearer <key>`. Enter the key when Muse asks for a credential, not in the chat.
+4. Tools that need approval never run on Muse's answer alone. Muse gets an approval link; open it in your browser, sign in with GitHub, approve, and ask Muse to continue.
+
+Calls with the key are recorded and rate limited as the client `apikey:<label>`. The key works only at `/mcp`, never at `/mcp/admin`. It stops working when you call `revoke_api_key` or remove your account from `ALLOWED_GITHUB_USERS`.
 
 ## Check before you deploy
 

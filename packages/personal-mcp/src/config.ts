@@ -25,6 +25,18 @@ export interface PersonalMcpConfig<Env = Cloudflare.Env> {
 	readonly rateLimit?: RateLimitSettings;
 	/** Serve the built-in admin tools at `/mcp/admin`. Default: `true`. */
 	readonly adminMcp?: boolean;
+	/**
+	 * Accept personal API keys (`Authorization: Bearer pmk_...`) at `/mcp`, for MCP clients that cannot
+	 * sign in with OAuth. Keys are created and revoked with the admin tools. A leaked key gives full
+	 * access to your tools as its account until it is revoked or expires. Default: `false`.
+	 */
+	readonly apiKeys?: boolean;
+	/**
+	 * OAuth client IDs whose tool calls are always approved on the approval page in the browser,
+	 * even when the client can ask the person itself. Calls with an API key are always approved this way.
+	 * Default: none.
+	 */
+	readonly linkApprovalClients?: readonly string[];
 }
 
 /** A checked configuration with every default filled in. */
@@ -36,6 +48,8 @@ export interface ResolvedConfig<Env = unknown> {
 	readonly routes: readonly RouteDefinition<Env>[];
 	readonly rateLimit: RateLimitSettings;
 	readonly adminMcp: boolean;
+	readonly apiKeys: boolean;
+	readonly linkApprovalClients: readonly string[];
 }
 
 const TOOL_NAME = /^[A-Za-z0-9_.-]{1,128}$/;
@@ -52,6 +66,22 @@ function checkTool(tool: unknown, index: number, tools: readonly unknown[]): str
 	return firstWithName < index ? `Two tools are named "${candidate.name}". Tool names must be unique.` : undefined;
 }
 
+const isOptionalBoolean = (value: unknown): boolean => value === undefined || typeof value === "boolean";
+
+/** Returns what is wrong with the admin, API key and approval link settings, or `undefined` when they are valid. */
+function checkOptions(config: Partial<Record<keyof PersonalMcpConfig, unknown>>): string | undefined {
+	if (!isOptionalBoolean(config.adminMcp)) {
+		return "`adminMcp` must be true or false.";
+	}
+	if (!isOptionalBoolean(config.apiKeys)) {
+		return "`apiKeys` must be true or false.";
+	}
+	const clients = config.linkApprovalClients;
+	return clients === undefined || (Array.isArray(clients) && clients.every((id) => typeof id === "string"))
+		? undefined
+		: "`linkApprovalClients` must be an array of OAuth client IDs.";
+}
+
 /** Returns what is wrong with the name, tools and admin setting of a configuration, or `undefined` when they are valid. */
 function checkFields(input: unknown): string | undefined {
 	if (typeof input !== "object" || input === null) {
@@ -66,10 +96,7 @@ function checkFields(input: unknown): string | undefined {
 	}
 	const tools: readonly unknown[] = config.tools;
 	const toolError = tools.map((tool, index) => checkTool(tool, index, tools)).find((error) => error !== undefined);
-	if (toolError) {
-		return toolError;
-	}
-	return config.adminMcp === undefined || typeof config.adminMcp === "boolean" ? undefined : "`adminMcp` must be true or false.";
+	return toolError ?? checkOptions(config);
 }
 
 /** Validates the configuration and fills in defaults. */
@@ -94,6 +121,8 @@ export function resolveConfig<Env>(config: PersonalMcpConfig<Env>): Result<Resol
 		routes: [...routes.value],
 		rateLimit: rateLimit.value,
 		adminMcp: config.adminMcp ?? true,
+		apiKeys: config.apiKeys ?? false,
+		linkApprovalClients: [...(config.linkApprovalClients ?? [])],
 	});
 }
 
@@ -121,6 +150,18 @@ if (import.meta.vitest) {
 			expect(config.tools.map((tool) => tool.name)).toEqual(["whoami"]);
 			expect(config.rateLimit).toEqual({ limit: 60, period: 60 });
 			expect(config.adminMcp).toBe(true);
+			expect(config.apiKeys).toBe(false);
+			expect(config.linkApprovalClients).toEqual([]);
+		});
+
+		it("checks the API key and approval link settings", () => {
+			expect(failure({ name: "x", tools: [], apiKeys: "yes" })).toMatch(/`apiKeys`/);
+			expect(failure({ name: "x", tools: [], linkApprovalClients: "c" })).toMatch(/`linkApprovalClients`/);
+			expect(failure({ name: "x", tools: [], linkApprovalClients: [1] })).toMatch(/`linkApprovalClients`/);
+			expect(resolved({ name: "x", tools: [], apiKeys: true, linkApprovalClients: ["c1"] })).toMatchObject({
+				apiKeys: true,
+				linkApprovalClients: ["c1"],
+			});
 		});
 
 		it("keeps the given version and description", () => {

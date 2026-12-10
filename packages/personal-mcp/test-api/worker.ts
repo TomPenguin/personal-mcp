@@ -40,4 +40,5 @@ export default createPersonalMcp({
 	tools: [whoami, greet, connect],
 	routes: [serviceStart, serviceCallback],
 	rateLimit: { limit: 5, period: 60 },
+	apiKeys: true,
 });

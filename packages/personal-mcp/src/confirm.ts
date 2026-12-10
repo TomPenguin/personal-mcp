@@ -58,6 +58,11 @@ export interface ConfirmationSettings {
 	readonly effects: Pick<Effects, "hmac" | "sha256" | "now" | "randomBytes">;
 	/** Approval links for clients that cannot ask the person. Without them, such clients are refused. */
 	readonly links?: LinkApprovalSettings;
+	/**
+	 * Use approval links even when the client can ask the person, because the client might answer
+	 * the question itself, as clients with an API key can. Without `links`, such calls are refused.
+	 */
+	readonly linksOnly?: boolean;
 }
 
 
@@ -234,7 +239,7 @@ export function confirmCalls<Env>(settings: ConfirmationSettings): ConfirmCall<E
 			return { ok: true };
 		}
 		const claims = { tool: tool.name, login: context.user.login, digest: await digestOf(settings.effects, input) };
-		if (!canAskWithForm(request.capabilities)) {
+		if (settings.linksOnly === true || !canAskWithForm(request.capabilities)) {
 			return settings.links
 				? approveByLink(settings, settings.links, { tool, input, context, claims })
 				: stop(unsupportedResult(tool), "unsupported");
@@ -478,6 +483,22 @@ if (import.meta.vitest) {
 			const later = await callWith(store, { at: 1000 + APPROVAL_LINK_LIFETIME_MS });
 			expect(later).toMatchObject({ ok: false, outcome: "approval_link_issued" });
 			expect(tokenIn(textOf(later))).not.toBe(tokenIn(textOf(issued)));
+		});
+
+		it("uses links even for clients that can ask when links are required, and refuses without a store", async () => {
+			const store = memoryApprovalStore();
+			const linked = await confirmCalls<unknown>({ ...settings, links: { store, origin: ORIGIN, clientId: "c" }, linksOnly: true })(tool, { id: "n1" }, context, {
+				capabilities: elicitation,
+				responses: { confirm: approve },
+				state: undefined,
+			});
+			expect(linked).toMatchObject({ ok: false, outcome: "approval_link_issued" });
+			const refused = await confirmCalls<unknown>({ ...settings, linksOnly: true })(tool, { id: "n1" }, context, {
+				capabilities: elicitation,
+				responses: undefined,
+				state: undefined,
+			});
+			expect(refused).toMatchObject({ ok: false, outcome: "unsupported" });
 		});
 
 		it("still lets clients that can ask use the question in the client", async () => {

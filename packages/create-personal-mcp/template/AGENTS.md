@@ -146,6 +146,8 @@ Register two redirect URIs with the other service: `https://localhost:8788/oauth
 
 `/mcp/admin` serves built-in admin tools: `list_clients`, `recent_tool_calls`, `rate_limit_status` (read) and `revoke_client` (destructive, one client ID at a time, never the calling client, only after the user approves it in the client). The user adds it to their MCP client as a separate connector with the same sign-in. Managing connections happens only through these tools. In an emergency the user removes the account from `ALLOWED_GITHUB_USERS`, which stops all its connections at once.
 
+With `apiKeys: true` in `createPersonalMcp`, the admin endpoint also serves `create_api_key` (write), `list_api_keys` (read) and `revoke_api_key` (destructive). A personal API key is sent as `Authorization: Bearer pmk_...` to `/mcp` only, for clients that cannot sign in with OAuth, such as Meta's Muse (see "Using with Muse" in README.md). Turn it on only when the user asks for it, and tell them that a leaked key gives full access to the tools until it is revoked. Calls with a key always ask for approval on the approval page, never in the client. Never put a key in code, config, tests or chat.
+
 Tool calls are recorded in the `CALL_LOG` D1 database without inputs or outputs, and limited per client and user by `TOOL_CALL_LIMITER`. To change the limit, change both `src/limits.ts` and `TOOL_CALL_LIMITER` in `cloudflare.config.ts`.
 
 ## Repository

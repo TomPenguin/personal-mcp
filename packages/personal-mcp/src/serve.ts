@@ -1,5 +1,6 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { ADMIN_MCP_PATH, adminTools } from "./admin.js";
+import { type ApiKeyStore, apiKeyStoreFor } from "./api-keys.js";
 import { approvalStoreFor } from "./approval.js";
 import { callLogFor, monitorToolCalls } from "./calls.js";
 import { type ClientDirectory } from "./clients.js";
@@ -27,9 +28,13 @@ export interface McpRequest<Env> {
 	readonly signingKey: string;
 	/** The origin of the approval page that approval links point to, for example `https://mcp.example.com`. */
 	readonly origin: string;
+	/** Whether tool calls that need approval must use the approval page, even when the client can ask. */
+	readonly linksOnly?: boolean;
 	/** Extra values for the MCP handler's auth context. */
 	readonly props?: Readonly<Record<string, unknown>>;
 }
+
+const apiKeyAdmin = (store: ApiKeyStore | undefined, effects: Effects) => (store ? { store, effects } : undefined);
 
 const notFound = () => new Response("404 Not Found", { status: 404 });
 
@@ -62,6 +67,7 @@ export function serveMcp<Env>(options: McpRequest<Env>): Promise<Response> {
 	const tools: readonly AnyToolDefinition<Env>[] = isAdmin
 		? adminTools({
 				clients: options.clients,
+				apiKeys: config.apiKeys ? apiKeyAdmin(apiKeyStoreFor(env), effects) : undefined,
 				calls,
 				rateLimit: { settings: config.rateLimit, enforced: limiter !== undefined },
 				currentClientId: options.clientId,
@@ -77,7 +83,7 @@ export function serveMcp<Env>(options: McpRequest<Env>): Promise<Response> {
 				tools,
 				context,
 				invoke,
-				confirm: confirmCalls({ key: options.signingKey, effects, links }),
+				confirm: confirmCalls({ key: options.signingKey, effects, links, linksOnly: options.linksOnly }),
 			}),
 		{ route: isAdmin ? ADMIN_MCP_PATH : MCP_PATH, authContext: { props: { ...context.user, ...options.props } } },
 	);

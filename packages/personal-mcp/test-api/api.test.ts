@@ -514,7 +514,16 @@ interface ModernBody {
 }
 
 /** Calls `revoke_client` as a 2026-07-28 client that can ask the person. */
-async function modernRevoke(token: string, clientId: string, extra: Record<string, unknown> = {}) {
+function modernRevoke(token: string, clientId: string, extra: Record<string, unknown> = {}) {
+	return modernAdminCall(token, { name: "revoke_client", args: { client_id: clientId } }, extra);
+}
+
+/** Calls an admin tool as a 2026-07-28 client that can ask the person. */
+async function modernAdminCall(
+	token: string,
+	tool: { readonly name: string; readonly args: Record<string, unknown> },
+	extra: Record<string, unknown> = {},
+) {
 	const response = await worker.fetch(
 		new Request(ADMIN, {
 			method: "POST",
@@ -525,15 +534,15 @@ async function modernRevoke(token: string, clientId: string, extra: Record<strin
 				"Content-Type": "application/json",
 				"MCP-Protocol-Version": "2026-07-28",
 				"Mcp-Method": "tools/call",
-				"Mcp-Name": "revoke_client",
+				"Mcp-Name": tool.name,
 			},
 			body: JSON.stringify({
 				jsonrpc: "2.0",
 				id: 1,
 				method: "tools/call",
 				params: {
-					name: "revoke_client",
-					arguments: { client_id: clientId },
+					name: tool.name,
+					arguments: tool.args,
 					_meta: {
 						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
 						"io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
@@ -581,6 +590,9 @@ describe("admin MCP", () => {
 			recent_tool_calls: [true, false],
 			rate_limit_status: [true, false],
 			revoke_client: [false, true],
+			create_api_key: [false, false],
+			list_api_keys: [true, false],
+			revoke_api_key: [false, true],
 		});
 		const own = await rpc(token, 2, "tools/list", {});
 		expect(toolNames(own.body)).toEqual(["connect", "greet", "whoami"]);
@@ -642,6 +654,28 @@ describe("admin MCP", () => {
 		};
 		const calls = await read();
 		expect(calls.map((call) => call.outcome)).toEqual(["declined", "confirmation_requested", "approval_link_issued"]);
+	});
+
+	it("serves /mcp to a personal API key as a separate client, but never /mcp/admin", async () => {
+		const owner = await connectClient();
+		const label = `api-test-${crypto.randomUUID().slice(0, 8)}`;
+		const asked = await modernAdminCall(owner.token, { name: "create_api_key", args: { label } });
+		const created = await modernAdminCall(owner.token, { name: "create_api_key", args: { label } }, { inputResponses: { confirm: APPROVE }, requestState: asked.result?.requestState });
+		const { key, clientId } = JSON.parse(created.result?.content?.at(0)?.text ?? "{}") as { readonly key: string; readonly clientId: string };
+		expect(key).toMatch(/^pmk_/);
+		const me = await rpc(key, 1, "tools/call", { name: "whoami", arguments: {} });
+		expect(JSON.parse(firstText(me.body))).toEqual({ login: "octocat", name: "octocat" });
+		const admin = await adminRpc(key, "tools/list", {});
+		expect(admin.status).toBe(401);
+		const read = async (attempt = 0): Promise<readonly { readonly clientId: string }[]> => {
+			const result = await adminTool(owner.token, "recent_tool_calls", { tool: "whoami", client_id: clientId });
+			const { calls } = JSON.parse(result.text || "{}") as { readonly calls: readonly { readonly clientId: string }[] };
+			if (calls.length > 0 || attempt > 20) return calls;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			return read(attempt + 1);
+		};
+		const calls = await read();
+		expect(calls.map((call) => call.clientId)).toEqual([clientId]);
 	});
 
 	it("revokes a client for a client that cannot ask, once the person approves the link in a signed-in browser", async () => {

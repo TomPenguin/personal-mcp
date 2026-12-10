@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { type ApiKeyRecord, type ApiKeyStore, createApiKey, revokeApiKey } from "./api-keys.js";
 import { CALL_OUTCOMES, type CallLog } from "./calls.js";
+import { type Effects } from "./effects.js";
 import { type ClientDirectory } from "./clients.js";
 import { type RateLimitSettings } from "./rate-limit.js";
 import { type AnyToolDefinition, defineTool } from "./tool.js";
@@ -18,6 +20,11 @@ export interface AdminSources {
 	};
 	/** The OAuth client ID of the MCP client calling the admin tools. */
 	readonly currentClientId: string | undefined;
+	/** Where personal API keys are kept, when they are enabled. Without it, the API key tools are not served. */
+	readonly apiKeys?: {
+		readonly store: ApiKeyStore;
+		readonly effects: Pick<Effects, "sha256" | "randomBytes" | "now">;
+	};
 }
 
 const iso = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString());
@@ -132,7 +139,75 @@ export function adminTools(sources: AdminSources): readonly AnyToolDefinition<un
 		},
 	});
 
-	return [listClients, recentToolCalls, rateLimit, revokeClient];
+	return [listClients, recentToolCalls, rateLimit, revokeClient, ...(sources.apiKeys ? apiKeyTools(sources.apiKeys) : [])];
+}
+
+const describeKey = (record: ApiKeyRecord) => ({
+	id: record.id,
+	label: record.label,
+	login: record.login,
+	clientId: `apikey:${record.label}`,
+	createdAt: iso(record.createdAt),
+	expiresAt: iso(record.expiresAt) ?? "never",
+	lastUsedAt: iso(record.lastUsedAt) ?? "never",
+});
+
+/** The tools that create, list and revoke personal API keys. */
+function apiKeyTools(keys: NonNullable<AdminSources["apiKeys"]>): readonly AnyToolDefinition<unknown>[] {
+	const create = defineTool({
+		name: "create_api_key",
+		title: "Create an API key",
+		description:
+			"Creates a personal API key for the signed-in account, for MCP clients that cannot sign in with OAuth. The key is shown only in this result. It is sent as `Authorization: Bearer <key>` to /mcp, never to /mcp/admin. Anyone with the key can use every tool as this account until it is revoked or expires. Tool calls that need approval always ask for it in the browser.",
+		effect: "write",
+		annotations: { openWorldHint: false },
+		input: z.object({
+			label: z.string().describe("Unique name for the key, for example muse: 1-64 letters, digits, _, - or ."),
+			expires_in_days: z.number().int().min(1).max(365).optional().describe("Days until the key stops working. Default: never"),
+		}),
+		confirm: ({ label }, { user }) =>
+			`Create an API key labeled ${label} for ${user.login}? Anyone who has it can use every tool as ${user.login} until it is revoked or expires.`,
+		run: async ({ label, expires_in_days: expiresInDays }, { user }) => {
+			const created = await createApiKey(keys.store, keys.effects, { label, login: user.login, ...(expiresInDays !== undefined && { expiresInDays }) });
+			return created.ok
+				? {
+						key: created.value.key,
+						note: "Store this key now. It is not shown again. Send it as the header `Authorization: Bearer <key>` to the /mcp endpoint.",
+						...describeKey(created.value.record),
+					}
+				: { isError: true, content: [{ type: "text", text: created.error }] };
+		},
+	});
+
+	const list = defineTool<undefined, unknown>({
+		name: "list_api_keys",
+		title: "List API keys",
+		description: "Lists the personal API keys: ID, label, account, creation, expiry and last use. The keys themselves are never shown.",
+		effect: "read",
+		annotations: { openWorldHint: false },
+		run: async () => {
+			const entries = await keys.store.list();
+			return entries.map((entry) => describeKey(entry.record));
+		},
+	});
+
+	const revoke = defineTool({
+		name: "revoke_api_key",
+		title: "Revoke an API key",
+		description: "Deletes one personal API key by ID or label. It stops working at once.",
+		effect: "destructive",
+		annotations: { idempotentHint: true, openWorldHint: false },
+		input: z.object({ key: z.string().min(1).describe("The ID or label from list_api_keys") }),
+		confirm: ({ key }) => `Revoke the API key ${key}? Clients using it stop working at once.`,
+		run: async ({ key }) => {
+			const revoked = await revokeApiKey(keys.store, key);
+			return revoked.ok
+				? `Revoked the API key ${revoked.value.label} (${revoked.value.id}).`
+				: { isError: true, content: [{ type: "text", text: revoked.error }] };
+		},
+	});
+
+	return [create, list, revoke];
 }
 
 /* v8 ignore start -- the unit tests of this file */

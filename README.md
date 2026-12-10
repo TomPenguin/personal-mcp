@@ -175,6 +175,9 @@ The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `
 | `recent_tool_calls` | read | Recent tool calls, filtered by tool, effect, outcome, client or period |
 | `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
 | `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Runs only after you approve it in the client. A client cannot revoke itself. |
+| `create_api_key` | write | Creates a personal API key for your account. Only with `apiKeys: true`. The key is shown once. |
+| `list_api_keys` | read | API keys: ID, label, account, expiry and last use. Never the keys themselves. Only with `apiKeys: true`. |
+| `revoke_api_key` | destructive | Deletes one API key by ID or label. It stops working at once. Only with `apiKeys: true`. |
 
 Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome (`ok`, `error`, `rate_limited`, `confirmation_requested`, `approval_link_issued`, `approval_pending`, `approved_via_link`, `declined_via_link`, `declined` or `unsupported`) and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
 
@@ -237,6 +240,8 @@ Tests call tools directly with `callTool` from `personal-mcp/testing`, without s
 | `version` | no | Version reported to MCP clients. Defaults to `0.0.0`. |
 | `rateLimit` | no | `{ limit, period }`: tool calls per client and user every 10 or 60 seconds. Defaults to 60 per 60 seconds. Set the same values on `TOOL_CALL_LIMITER`. |
 | `adminMcp` | no | Serve the admin tools at `/mcp/admin`. Defaults to `true`. |
+| `apiKeys` | no | Accept personal API keys (`Authorization: Bearer pmk_...`) at `/mcp` for clients that cannot sign in with OAuth, such as Meta's Muse. Keys are created, listed and revoked with the admin tools, stored only as digests in `OAUTH_KV`, and act as one GitHub account that must stay on the allowlist. They never work at `/mcp/admin`. Tool calls that need approval always use the approval page. A leaked key gives full access to your tools until it is revoked or expires. Defaults to `false`. |
+| `linkApprovalClients` | no | OAuth client IDs whose tool calls are always approved on the approval page in the browser, even when the client can ask the person itself. Use it for clients whose model could answer the question. Defaults to none. |
 
 The Worker needs these bindings and secrets:
 

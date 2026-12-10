@@ -1,6 +1,7 @@
 import { type OAuthHelpers, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { env as runtimeEnv } from "cloudflare:workers";
 import { ALLOWLIST_VARIABLE, isAllowedLogin, parseAllowlist } from "./allowlist.js";
+import { apiKeyClientId, apiKeyOf, apiKeyStoreFor, authenticateApiKey } from "./api-keys.js";
 import { approvalStoreFor } from "./approval.js";
 import { handleApprovalPage } from "./approval-page.js";
 import { BUILD } from "./build.js";
@@ -11,7 +12,7 @@ import { type Effects, type Fetch, runtimeEffects } from "./effects.js";
 import { configError } from "./errors.js";
 import { err, ok, type Result } from "./result.js";
 import { findRoute, type RouteDefinition, runRoute } from "./routes.js";
-import { emptyClientDirectory, oauthClientDirectory } from "./clients.js";
+import { type ClientDirectory, emptyClientDirectory, oauthClientDirectory } from "./clients.js";
 import { MCP_PATH, serveMcp } from "./serve.js";
 import { buildLink } from "./signing.js";
 import { type GitHubUser, type ToolContext } from "./tool.js";
@@ -76,6 +77,12 @@ const misconfigured = (): Response =>
 		headers: { "Content-Type": "text/plain; charset=utf-8" },
 	});
 
+const invalidApiKey = (): Response =>
+	Response.json(
+		{ error: "invalid_token", error_description: "The API key is not valid, has expired, or is not accepted here." },
+		{ status: 401, headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' } },
+	);
+
 const accessDenied = (): Response =>
 	Response.json(
 		{ error: "access_denied", error_description: "This account is not allowed to use this server." },
@@ -108,26 +115,46 @@ export function buildWorker<Env>(resolved: ResolvedConfig<Env>, effects: Effects
 				return Promise.resolve(accessDenied());
 			}
 			const signedIn: GitHubUser = { login: String(user.login), name: String(user.name ?? user.login) };
-			const origin = new URL(resourceFor(request, env)).origin;
-			const key = (env as PersonalMcpEnv).COOKIE_ENCRYPTION_KEY ?? "";
-			const link = (path: string, params?: Readonly<Record<string, string>>) =>
-				buildLink(effects, { key, origin, user: signedIn, path, params });
 			const auth = (ctx as ExecutionContext & { auth?: { readonly clientId?: string } }).auth;
+			const clientId = auth?.clientId ?? "unknown";
 			const helpers = (env as { readonly OAUTH_PROVIDER?: OAuthHelpers }).OAUTH_PROVIDER;
-			return serveMcp({
-				request,
-				env,
-				ctx,
-				config: resolved,
-				context: { user: signedIn, env, link },
-				clientId: auth?.clientId ?? "unknown",
+			return serveAs({ request, env, ctx }, signedIn, {
+				clientId,
 				clients: helpers ? oauthClientDirectory(helpers, allowlist.value) : emptyClientDirectory,
-				effects,
-				signingKey: key,
-				origin,
+				linksOnly: resolved.linkApprovalClients.includes(clientId),
 			});
 		},
 	};
+
+	/** Serves an MCP request as `user`, from the client `client.clientId`. */
+	function serveAs(
+		call: { readonly request: Request; readonly env: Env; readonly ctx: ExecutionContext },
+		user: GitHubUser,
+		client: { readonly clientId: string; readonly clients: ClientDirectory; readonly linksOnly: boolean },
+	): Promise<Response> {
+		const { request, env } = call;
+		const origin = new URL(resourceFor(request, env)).origin;
+		const key = (env as PersonalMcpEnv).COOKIE_ENCRYPTION_KEY ?? "";
+		const link = (path: string, params?: Readonly<Record<string, string>>) => buildLink(effects, { key, origin, user, path, params });
+		return serveMcp({ ...call, config: resolved, context: { user, env, link }, ...client, effects, signingKey: key, origin });
+	}
+
+	/**
+	 * Serves `/mcp` to a personal API key. Its tool calls are recorded as client `apikey:<label>`,
+	 * and calls that need approval always use the approval page.
+	 */
+	async function serveApiKey(call: { readonly request: Request; readonly env: Env; readonly ctx: ExecutionContext }, key: string, allowlist: readonly string[]) {
+		const store = apiKeyStoreFor(call.env);
+		const isAccepted = resolved.apiKeys && new URL(call.request.url).pathname === MCP_PATH && store !== undefined;
+		const record = isAccepted
+			? await authenticateApiKey(store, effects, { key, allowlist, touch: (work) => { call.ctx.waitUntil(work); } })
+			: undefined;
+		if (!record) {
+			return invalidApiKey();
+		}
+		const user: GitHubUser = { login: record.login, name: record.login };
+		return serveAs(call, user, { clientId: apiKeyClientId(record.label), clients: emptyClientDirectory, linksOnly: true });
+	}
 
 	const authApp = createAuthApp<Env>({
 		server: { name: resolved.name, description: resolved.description },
@@ -195,7 +222,10 @@ export function buildWorker<Env>(resolved: ResolvedConfig<Env>, effects: Effects
 				effects.log.error(allowlist.error);
 				return Promise.resolve(misconfigured());
 			}
-			return providerFor(resourceFor(request, env)).fetch(request, env, ctx);
+			const apiKey = apiKeyOf(request);
+			return apiKey !== undefined && new URL(request.url).pathname.startsWith(MCP_PATH)
+				? serveApiKey({ request, env, ctx }, apiKey, allowlist.value)
+				: providerFor(resourceFor(request, env)).fetch(request, env, ctx);
 		},
 	};
 }
@@ -361,7 +391,7 @@ if (import.meta.vitest) {
 		return new Response("not found", { status: 404 });
 	};
 
-	const setup = (options: { readonly adminMcp?: boolean } = {}) => {
+	const setup = (options: { readonly adminMcp?: boolean; readonly apiKeys?: boolean; readonly linkApprovalClients?: readonly string[] } = {}) => {
 		const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 		const resolved = resolveConfig<TestEnv>({
 			name: "Test MCP",
@@ -987,6 +1017,74 @@ if (import.meta.vitest) {
 			expect(put.status).toBe(405);
 			const callback = await worker.fetch(new Request(`${ORIGIN}/callback?code=x&state=y`), env, makeCtx());
 			expect(callback.status).toBe(400);
+		});
+	});
+
+	describe("personal API keys", () => {
+		const ADMIN = `${ORIGIN}/mcp/admin`;
+
+		/** Creates an API key with the admin tools and returns it. */
+		const createKey = async (worker: Worker, env: TestEnv, token: string) => {
+			const created = await approvedCall(worker, env, token)("create_api_key", { label: "muse" }, ADMIN);
+			const { key = "" } = JSON.parse(textOf(created) || "{}") as { readonly key?: string };
+			return key;
+		};
+
+		it("serve /mcp as the account that created the key, and ask for approval only in the browser", async () => {
+			const { worker, env } = setup({ apiKeys: true });
+			const { token } = await connectClient(worker, env);
+			const key = await createKey(worker, env, token);
+			expect(key).toMatch(/^pmk_/);
+			const me = await mcp(worker, env, key)(2, "tools/call", { name: "whoami", arguments: {} });
+			expect(JSON.parse(textOf(me))).toEqual({ login: "octocat", name: "octocat" });
+			const destructive = await approvedCall(worker, env, key)("fail", {});
+			expect(textOf(destructive)).toContain(`${ORIGIN}/approve?request=`);
+			const listed = await mcp(worker, env, token)(3, "tools/call", { name: "list_api_keys", arguments: {} }, ADMIN);
+			expect(JSON.parse(textOf(listed))).toMatchObject([{ label: "muse", login: "octocat", clientId: "apikey:muse" }]);
+			expect(textOf(listed)).not.toContain(key);
+		});
+
+		it("are refused at /mcp/admin, after revocation, for removed accounts and when keys are off", async () => {
+			const { worker, env } = setup({ apiKeys: true });
+			const { token } = await connectClient(worker, env);
+			const key = await createKey(worker, env, token);
+			const admin = await mcp(worker, env, key)(1, "tools/list", {}, ADMIN);
+			expect(admin.status).toBe(401);
+			const removed = await mcp(worker, { ...env, ALLOWED_GITHUB_USERS: "monalisa" }, key)(1, "tools/list", {});
+			expect(removed.status).toBe(401);
+			const off = setup();
+			const disabled = await mcp(off.worker, env, key)(1, "tools/list", {});
+			expect(disabled.status).toBe(401);
+			const unknown = await mcp(worker, env, "pmk_unknown")(1, "tools/list", {});
+			expect(unknown.status).toBe(401);
+			const revoked = await approvedCall(worker, env, token)("revoke_api_key", { key: "muse" }, ADMIN);
+			expect(textOf(revoked)).toContain("Revoked the API key muse");
+			const after = await mcp(worker, env, key)(1, "tools/list", {});
+			expect(after.status).toBe(401);
+		});
+
+		it("are not offered by the admin tools unless enabled", async () => {
+			const { worker, env } = setup();
+			const { token } = await connectClient(worker, env);
+			const tools = await mcp(worker, env, token)(1, "tools/list", {}, ADMIN);
+			expect(toolNames(tools)).not.toContain("create_api_key");
+			const duplicate = setup({ apiKeys: true });
+			const owner = await connectClient(duplicate.worker, duplicate.env);
+			await createKey(duplicate.worker, duplicate.env, owner.token);
+			const again = await approvedCall(duplicate.worker, duplicate.env, owner.token)("create_api_key", { label: "muse" }, ADMIN);
+			expect(again.json.result?.isError).toBe(true);
+			const missing = await approvedCall(duplicate.worker, duplicate.env, owner.token)("revoke_api_key", { key: "nope" }, ADMIN);
+			expect(missing.json.result?.isError).toBe(true);
+		});
+	});
+
+	describe("linkApprovalClients", () => {
+		it("makes the listed OAuth clients approve in the browser even when they can ask", async () => {
+			const first = setup();
+			const { clientId, token } = await connectClient(first.worker, first.env);
+			const forced = setup({ linkApprovalClients: [clientId] });
+			const linked = await approvedCall(forced.worker, first.env, token)("fail", {});
+			expect(textOf(linked)).toContain(`${ORIGIN}/approve?request=`);
 		});
 	});
 
