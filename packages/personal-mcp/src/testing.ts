@@ -4,10 +4,12 @@ import {
 	type StandardSchemaWithJSON,
 	type ToolAnnotations,
 } from "@modelcontextprotocol/server";
+import { decideApproval, memoryApprovalStore } from "./approval.js";
 import { CONFIRMATION_KEY, confirmationText, confirmCalls } from "./confirm.js";
 import { runtimeEffects } from "./effects.js";
 import {
 	type AnyToolDefinition,
+	type ConfirmationCheck,
 	type GitHubUser,
 	requiresConfirmation,
 	toCallToolResult,
@@ -30,15 +32,25 @@ export interface CallToolOptions<Env> {
 	 * How the person answers when the tool asks for approval (see `confirm` in `defineTool`).
 	 * Required for tools that ask; ignored for the others.
 	 *
+	 * Through an MCP client that can ask the person:
 	 * - `"accept"`: the person approves, and the tool runs.
 	 * - `"decline"` or `"cancel"`: the person declines or closes the question. The tool does not run.
-	 * - `"unsupported"`: the MCP client cannot ask the person. The tool does not run.
+	 *
+	 * Through an MCP client that cannot ask, which gets an approval link:
+	 * - `"link"`: the person has not answered yet. The result holds the approval link, and the tool does not run.
+	 * - `"link-approve"`: the person approves on the approval page, and the repeated call runs the tool.
+	 * - `"link-decline"`: the person declines on the approval page. The repeated call does not run the tool.
+	 *
+	 * - `"unsupported"`: the MCP client cannot ask and the server cannot offer a link. The tool does not run.
 	 */
 	readonly confirm?: SimulatedAnswer;
 }
 
 /** How the person answers an approval question in `callTool`. */
-export type SimulatedAnswer = "accept" | "decline" | "cancel" | "unsupported";
+export type SimulatedAnswer = "accept" | "decline" | "cancel" | "link" | "link-approve" | "link-decline" | "unsupported";
+
+/** The MCP client that tool calls in tests come from. */
+const TEST_CLIENT_ID = "test-client";
 
 /** Signs approval requests in tests. It is not a secret. */
 const TEST_SIGNING_KEY = "personal-mcp-testing-key";
@@ -56,9 +68,11 @@ const validateInput = async (schema: StandardSchemaWithJSON | undefined, input: 
 		: { ok: true, value: result.value };
 };
 
+const originOf = (options: { readonly origin?: string }): string => options.origin ?? "https://localhost:8788";
+
 /** The context a tool receives in tests. */
 const testContext = <Env>(options: CallToolOptions<Env>): ToolContext<Env> => {
-	const origin = options.origin ?? "https://localhost:8788";
+	const origin = originOf(options);
 	return {
 		user: options.user ?? TEST_USER,
 		env: options.env ?? ({} as Env),
@@ -72,6 +86,41 @@ const testContext = <Env>(options: CallToolOptions<Env>): ToolContext<Env> => {
 const answerFor = (answer: SimulatedAnswer) =>
 	answer === "accept" ? { action: "accept", content: { approve: true } } : { action: answer };
 
+/** The `request` value of the approval link in a tool result. */
+const linkRequestIn = (result: CallToolResult): string => {
+	const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+	const url = /https?:\/\/\S+\/approve\?\S+/.exec(text)?.[0];
+	return url === undefined ? "" : (new URL(url).searchParams.get("request") ?? "");
+};
+
+const replyOf = (check: ConfirmationCheck): CallToolResult | undefined =>
+	check.ok || isInputRequiredResult(check.reply) ? undefined : check.reply;
+
+/**
+ * Runs the approval step for a client that cannot ask, as the server does: the first call returns
+ * an approval link, the person answers it on the approval page, and the call is repeated.
+ * Returns `undefined` when the tool may run, or the result the client receives instead.
+ */
+async function simulateLinkApproval<Env>(
+	call: { readonly tool: AnyToolDefinition<Env>; readonly input: unknown; readonly context: ToolContext<Env> },
+	answer: "link" | "link-approve" | "link-decline",
+	origin: string,
+): Promise<CallToolResult | undefined> {
+	const { tool, input, context } = call;
+	const store = memoryApprovalStore();
+	const confirm = confirmCalls<Env>({ key: TEST_SIGNING_KEY, effects: runtimeEffects, links: { store, origin, clientId: TEST_CLIENT_ID } });
+	const request = { capabilities: {}, responses: undefined, state: undefined };
+	const issued = replyOf(await confirm(tool, input, context, request));
+	if (issued === undefined || answer === "link") {
+		return issued;
+	}
+	const lookup = { store, effects: runtimeEffects, key: TEST_SIGNING_KEY, token: linkRequestIn(issued), login: context.user.login };
+	await decideApproval(lookup, answer === "link-approve" ? "approved" : "declined");
+	return replyOf(await confirm(tool, input, context, request));
+}
+
+const isLinkAnswer = (answer: SimulatedAnswer): answer is "link" | "link-approve" | "link-decline" => answer.startsWith("link");
+
 /**
  * Runs the approval step as the server does, with the person answering `answer`.
  * Returns `undefined` when the tool may run, or the result the client receives instead.
@@ -80,8 +129,12 @@ async function simulateApproval<Env>(
 	tool: AnyToolDefinition<Env>,
 	input: unknown,
 	context: ToolContext<Env>,
-	answer: SimulatedAnswer,
+	options: { readonly answer: SimulatedAnswer; readonly origin: string },
 ): Promise<CallToolResult | undefined> {
+	const { answer } = options;
+	if (isLinkAnswer(answer)) {
+		return simulateLinkApproval({ tool, input, context }, answer, options.origin);
+	}
 	const confirm = confirmCalls<Env>({ key: TEST_SIGNING_KEY, effects: runtimeEffects });
 	const capabilities = answer === "unsupported" ? {} : { elicitation: {} };
 	const asked = await confirm(tool, input, context, { capabilities, responses: undefined, state: undefined });
@@ -131,11 +184,14 @@ export async function callTool<Env>(
 	}
 	if (requiresConfirmation(tool) && options.confirm === undefined) {
 		return errorResult(
-			`Tool ${tool.name} asks a person to approve each call. Pass the answer to callTool: { confirm: "accept" }, "decline", "cancel" or "unsupported".`,
+			`Tool ${tool.name} asks a person to approve each call. Pass the answer to callTool: { confirm: "accept" }, "decline", "cancel", "link", "link-approve", "link-decline" or "unsupported".`,
 		);
 	}
 	try {
-		const stopped = options.confirm === undefined ? undefined : await simulateApproval(tool, validated.value, context, options.confirm);
+		const stopped =
+			options.confirm === undefined
+				? undefined
+				: await simulateApproval(tool, validated.value, context, { answer: options.confirm, origin: originOf(options) });
 		return stopped ?? toCallToolResult(await tool.run(validated.value, context));
 	} catch (error) {
 		return errorResult(error instanceof Error ? error.message : String(error));
@@ -303,10 +359,19 @@ if (import.meta.vitest) {
 			);
 		});
 
-		it("does not run the tool when the client cannot ask", async () => {
+		it("does not run the tool when the client cannot ask and no link can be offered", async () => {
 			const result = await callTool(noteRemoval, { id: "n1" }, { confirm: "unsupported" });
 			expect(result.isError).toBe(true);
 			expect(resultText(result)).toContain("cannot ask for approval");
+		});
+
+		it("returns an approval link to clients that cannot ask, and runs the tool once the person approves it", async () => {
+			const link = await callTool(noteRemoval, { id: "n1" }, { confirm: "link", origin: "https://example.com" });
+			expect(resultText(link)).toContain("https://example.com/approve?request=");
+			expect(resultText(link)).toContain("They will be asked: Delete note n1? This cannot be undone.");
+			expect(resultText(await callTool(noteRemoval, { id: "n1" }, { confirm: "link-approve" }))).toBe("Deleted n1");
+			expect(resultText(await callTool(noteRemoval, { id: "n1" }, { confirm: "link-decline" }))).toContain("the person did not approve it");
+			expect(linkRequestIn({ content: [{ type: "text", text: "no link" }] })).toBe("");
 		});
 
 		it("asks for the simulated answer when the tool needs approval", async () => {

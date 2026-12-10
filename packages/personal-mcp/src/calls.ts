@@ -5,12 +5,25 @@ import { type ConfirmationOutcome, type InvokeTool, type ToolEffect } from "./to
 
 /**
  * How a tool call ended: `"ok"` or `"error"` when the tool ran, `"rate_limited"` when the rate limit refused it,
- * or why it stopped at the approval step (`"confirmation_requested"`, `"declined"`, `"unsupported"`).
+ * or why it stopped at the approval step (`"confirmation_requested"`, `"approval_link_issued"`, `"approval_pending"`,
+ * `"declined"`, `"unsupported"`). `"approved_via_link"` and `"declined_via_link"` record a person's answer on the
+ * approval page, with a duration of 0.
  */
-export type CallOutcome = "ok" | "error" | "rate_limited" | ConfirmationOutcome;
+export type CallOutcome = "ok" | "error" | "rate_limited" | ConfirmationOutcome | "approved_via_link" | "declined_via_link";
 
 /** Every value of `CallOutcome`. */
-export const CALL_OUTCOMES = ["ok", "error", "rate_limited", "confirmation_requested", "declined", "unsupported"] as const satisfies readonly CallOutcome[];
+export const CALL_OUTCOMES = [
+	"ok",
+	"error",
+	"rate_limited",
+	"confirmation_requested",
+	"approval_link_issued",
+	"approval_pending",
+	"approved_via_link",
+	"declined_via_link",
+	"declined",
+	"unsupported",
+] as const satisfies readonly CallOutcome[];
 
 /** One tool call. Holds no input, output or secrets. */
 export interface ToolCallRecord {
@@ -252,7 +265,7 @@ if (import.meta.vitest) {
 			settings: { limit: 2, period: 60 },
 			now,
 			waitUntil,
-			logger: { warn: vi.fn(), error },
+			logger: { info: vi.fn(), warn: vi.fn(), error },
 			...overrides,
 		});
 		return {

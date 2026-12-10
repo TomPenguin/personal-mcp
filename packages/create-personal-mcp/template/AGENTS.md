@@ -61,7 +61,7 @@ The server asks a person to approve each call of a tool with `confirm`, through 
 - Write `confirm` as a function of the input that says exactly what will change, for example `` ({ id, customer }) => `Delete invoice ${id} for ${customer}? This cannot be undone.` ``. It may be `async` and may read data to name what is affected. Never put secrets in the text.
 - Add `confirm` to a `write` tool when a mistaken call would be costly, such as sending money or changing many records. `confirm: true` asks with a generic text.
 - Set `confirm: false` on a destructive tool only when the user asks for it.
-- Clients that cannot ask (no MCP elicitation, or protocol versions before 2026-07-28) get an error result, and the tool does not run. Tell the user this when they use such a client.
+- Clients that cannot ask (no MCP elicitation, or protocol versions before 2026-07-28, such as claude.ai and Claude Desktop) get an approval link instead, and the tool does not run. The person opens the link in their browser, signs in with the same GitHub account and approves or declines. When the model calls the tool again with exactly the same input, it runs once. The link expires after 10 minutes. Never try to open or answer the link for the user.
 
 ## Test every tool
 
@@ -93,7 +93,7 @@ it("deletes the note after the person approves", async () => {
 });
 ```
 
-`confirm` is `"accept"`, `"decline"`, `"cancel"` or `"unsupported"` (the client cannot ask). Without it, `callTool` returns an error for such tools.
+`confirm` is `"accept"`, `"decline"` or `"cancel"` for a client that asks the person. For a client that cannot ask, `"link"` returns the result with the approval link, and `"link-approve"` and `"link-decline"` answer the link and call the tool again. `"unsupported"` is a client that cannot ask when no link can be offered. Without `confirm`, `callTool` returns an error for such tools.
 
 Run before you finish:
 

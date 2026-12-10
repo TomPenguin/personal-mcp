@@ -1,6 +1,10 @@
 import { type OAuthHelpers, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { env as runtimeEnv } from "cloudflare:workers";
 import { ALLOWLIST_VARIABLE, isAllowedLogin, parseAllowlist } from "./allowlist.js";
+import { approvalStoreFor } from "./approval.js";
+import { handleApprovalPage } from "./approval-page.js";
+import { BUILD } from "./build.js";
+import { callLogFor } from "./calls.js";
 import { type AuthSecrets, createAuthApp } from "./auth-app.js";
 import { type PersonalMcpConfig, type ResolvedConfig, resolveConfig } from "./config.js";
 import { type Effects, type Fetch, runtimeEffects } from "./effects.js";
@@ -120,6 +124,7 @@ export function buildWorker<Env>(resolved: ResolvedConfig<Env>, effects: Effects
 				clients: helpers ? oauthClientDirectory(helpers, allowlist.value) : emptyClientDirectory,
 				effects,
 				signingKey: key,
+				origin,
 			});
 		},
 	};
@@ -134,12 +139,34 @@ export function buildWorker<Env>(resolved: ResolvedConfig<Env>, effects: Effects
 		effects,
 	});
 
+	/** Serves the approval page for approval links, or `undefined` for other requests. */
+	const approvalPage = (request: Request, env: Env, secrets: AuthSecrets): Promise<Response | undefined> => {
+		const allowlist = allowlistOf(env);
+		return handleApprovalPage(request, {
+			server: { name: resolved.name },
+			key: secrets.cookieEncryptionKey,
+			effects,
+			store: approvalStoreFor(env, effects.now),
+			identity: {
+				kind: "github",
+				clientId: secrets.githubClientId,
+				clientSecret: secrets.githubClientSecret,
+				allowlist: allowlist.ok ? allowlist.value : [],
+			},
+			calls: callLogFor(env, effects.now),
+		});
+	};
+
 	const defaultHandler = async (request: Request, env: Env): Promise<Response> => {
 		const route = findRoute(resolved.routes, request);
+		const secrets = readSecrets(env as PersonalMcpEnv);
+		const approval = !route && secrets.ok ? await approvalPage(request, env, secrets.value) : undefined;
+		if (approval) {
+			return approval;
+		}
 		if (!route) {
 			return authApp(request, env as never);
 		}
-		const secrets = readSecrets(env as PersonalMcpEnv);
 		if (!secrets.ok) {
 			effects.log.error(secrets.error);
 			return new Response("The server is not configured correctly. Check its logs.", { status: 500 });
@@ -209,7 +236,11 @@ function startWorker<Env>(config: PersonalMcpConfig<Env>): Result<PersonalMcpWor
 	// Outside the Workers runtime there may be no environment to check yet.
 	const startupEnv = runtimeEnv as Partial<PersonalMcpEnv> | undefined;
 	const allowlist = startupEnv ? allowlistOf(startupEnv) : ok([]);
-	return allowlist.ok ? ok(buildWorker(resolved.value, runtimeEffects)) : err(allowlist.error);
+	if (!allowlist.ok) {
+		return err(allowlist.error);
+	}
+	runtimeEffects.log.info(`${BUILD}: serving "${resolved.value.name}"`);
+	return ok(buildWorker(resolved.value, runtimeEffects));
 }
 
 /* v8 ignore start -- the unit tests of this file */
@@ -221,6 +252,7 @@ if (import.meta.vitest) {
 	const { isPersonalMcpConfigError } = await import("./errors.js");
 	const { memoryKv } = await import("../test/support/memory-kv.js");
 	const { defineRoute } = await import("./routes.js");
+	const { approvalLinkIn, formField } = await import("../test/support/approval.js");
 
 	const ORIGIN = "http://localhost:8788";
 	const RESOURCE = `${ORIGIN}/mcp`;
@@ -330,7 +362,7 @@ if (import.meta.vitest) {
 	};
 
 	const setup = (options: { readonly adminMcp?: boolean } = {}) => {
-		const log = { warn: vi.fn(), error: vi.fn() };
+		const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 		const resolved = resolveConfig<TestEnv>({
 			name: "Test MCP",
 			description: "A server for tests",
@@ -585,7 +617,7 @@ if (import.meta.vitest) {
 			const hello = await mcp(worker, env, token)(4, "tools/call", { name: "greet", arguments: { name: "Mona" } });
 			expect(textOf(hello)).toBe("Hello, Mona! (from OctoCat)");
 
-			const failing = await mcp(worker, env, token)(6, "tools/call", { name: "fail", arguments: {} });
+			const failing = await approvedCall(worker, env, token)("fail", {});
 			expect(failing.json.result?.isError).toBe(true);
 
 			const invalid = await mcp(worker, env, token)(5, "tools/call", { name: "greet", arguments: {} });
@@ -743,6 +775,12 @@ if (import.meta.vitest) {
 	/** The text of the first content item of a tool result. */
 	const textOf = (message: { readonly json: RpcResponse }) => message.json.result?.content?.[0]?.text ?? "";
 
+	/** The status of a `tools/list` request with `token`. */
+	const listStatus = async (worker: Worker, env: TestEnv, token: string) => {
+		const response = await mcp(worker, env, token)(1, "tools/list", {});
+		return response.status;
+	};
+
 	/** Starts a server with an invalid configuration. */
 	const attempt = () => createPersonalMcp({ name: "", tools: [whoami] });
 
@@ -782,8 +820,7 @@ if (import.meta.vitest) {
 			});
 
 			const unasked = await mcp(worker, env, admin.token)(3, "tools/call", { name: "revoke_client", arguments: { client_id: other.clientId } }, ADMIN);
-			expect(unasked.json.result?.isError).toBe(true);
-			expect(textOf(unasked)).toContain("cannot ask for approval");
+			expect(textOf(unasked)).toContain(`${ORIGIN}/approve?request=`);
 
 			const self = await approvedCall(worker, env, admin.token)("revoke_client", { client_id: admin.clientId }, ADMIN);
 			expect(self.json.result?.isError).toBe(true);
@@ -824,6 +861,132 @@ if (import.meta.vitest) {
 			const request = new Request("https://a.example.com/x?y=1");
 			expect(resourceFor(request, {})).toBe("https://a.example.com/mcp");
 			expect(resourceFor(request, { MCP_RESOURCE: "https://b.example.com/mcp" })).toBe("https://b.example.com/mcp");
+		});
+	});
+
+	describe("approval links", () => {
+		const ADMIN = `${ORIGIN}/mcp/admin`;
+
+		/** Opens an approval link in a browser that signs in to GitHub as `login`, and returns the page and its cookies. */
+		const openLink = async (worker: Worker, env: TestEnv, options: { readonly link: string; readonly login: string }) => {
+			const call = (request: Request) => worker.fetch(request, env, makeCtx());
+			const start = await call(new Request(options.link));
+			expect(start.status).toBe(302);
+			const github = new URL(start.headers.get("Location") ?? "");
+			expect(github.origin + github.pathname).toBe("https://github.com/login/oauth/authorize");
+			expect(github.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/callback`);
+			const loginJar = storeCookies(new Map(), start);
+			const query = new URLSearchParams({ code: `github-code:${options.login}`, state: github.searchParams.get("state") ?? "" });
+			const callback = await call(new Request(`${ORIGIN}/callback?${query.toString()}`, { headers: { Cookie: cookieHeader(loginJar) } }));
+			const jar = storeCookies(loginJar, callback);
+			if (callback.status !== 302) {
+				return { page: callback, jar };
+			}
+			expect(callback.headers.get("Location")).toBe(options.link);
+			const page = await call(new Request(options.link, { headers: { Cookie: cookieHeader(jar) } }));
+			return { page, jar };
+		};
+
+		interface Answer {
+			readonly html: string;
+			readonly jar: ReadonlyMap<string, string>;
+			readonly decision: string;
+			readonly headers?: Readonly<Record<string, string>>;
+		}
+
+		/** Posts an answer from the approval page. */
+		const answer = (worker: Worker, env: TestEnv, { html, jar, decision, headers = {} }: Answer) => {
+			const form = new URLSearchParams({ request: formField(html, "request"), csrf: formField(html, "csrf"), decision });
+			return worker.fetch(
+				new Request(`${ORIGIN}/approve`, {
+					method: "POST",
+					headers: { Origin: ORIGIN, Cookie: cookieHeader(jar), "Content-Type": "application/x-www-form-urlencoded", ...headers },
+					body: form,
+				}),
+				env,
+				makeCtx(),
+			);
+		};
+
+		const revokeCall = (worker: Worker, env: TestEnv, token: string, clientId: string) => () =>
+			mcp(worker, env, token)(3, "tools/call", { name: "revoke_client", arguments: { client_id: clientId } }, ADMIN);
+
+		it("runs the call once after the person approves the link in a browser signed in as the same account", async () => {
+			const { worker, env } = setup();
+			const admin = await connectClient(worker, env);
+			const other = await connectClient(worker, env);
+			const revoke = revokeCall(worker, env, admin.token, other.clientId);
+			const issued = textOf(await revoke());
+			expect(issued).toContain(`Disconnect the MCP client ${other.clientId}?`);
+			const waiting = textOf(await revoke());
+			expect(approvalLinkIn(waiting)).toBe(approvalLinkIn(issued));
+			const opened = await openLink(worker, env, { link: approvalLinkIn(issued), login: "octocat" });
+			expect(opened.page.status).toBe(200);
+			const html = await opened.page.text();
+			expect(html).toContain(`Disconnect the MCP client ${other.clientId}?`);
+			const approved = await answer(worker, env, { html, jar: opened.jar, decision: "approve" });
+			expect(await approved.text()).toContain("It can now run the tool once");
+			const again = await answer(worker, env, { html, jar: opened.jar, decision: "approve" });
+			expect(again.status).toBe(409);
+			expect(textOf(await revoke())).toContain(`Revoked client ${other.clientId}`);
+			expect(await listStatus(worker, env, other.token)).toBe(401);
+			const renewed = textOf(await revoke());
+			expect(approvalLinkIn(renewed)).not.toBe("");
+		});
+
+		it("does not run the call after the person declines", async () => {
+			const { worker, env } = setup();
+			const admin = await connectClient(worker, env);
+			const other = await connectClient(worker, env);
+			const revoke = revokeCall(worker, env, admin.token, other.clientId);
+			const issued = textOf(await revoke());
+			const opened = await openLink(worker, env, { link: approvalLinkIn(issued), login: "octocat" });
+			const declined = await answer(worker, env, { html: await opened.page.text(), jar: opened.jar, decision: "decline" });
+			expect(await declined.text()).toContain("The tool will not run.");
+			expect(textOf(await revoke())).toContain("the person did not approve it");
+			expect(await listStatus(worker, env, other.token)).toBe(200);
+		});
+
+		it("cannot be answered without the browser session: not with the bearer token, another origin or a forged form", async () => {
+			const { worker, env } = setup();
+			const admin = await connectClient(worker, env);
+			const other = await connectClient(worker, env);
+			const revoke = revokeCall(worker, env, admin.token, other.clientId);
+			const link = approvalLinkIn(textOf(await revoke()));
+			const opened = await openLink(worker, env, { link, login: "octocat" });
+			const html = await opened.page.text();
+			const forged = html.replace(/name="csrf" value="[^"]*"/, 'name="csrf" value="x.y"');
+			const refused = await Promise.all([
+				answer(worker, env, { html, jar: new Map(), decision: "approve", headers: { Authorization: `Bearer ${admin.token}` } }),
+				answer(worker, env, { html, jar: opened.jar, decision: "approve", headers: { Origin: "https://evil.example" } }),
+				answer(worker, env, { html: forged, jar: opened.jar, decision: "approve" }),
+			]);
+			expect(refused.map((response) => response.status)).toEqual([403, 403, 403]);
+			expect(textOf(await revoke())).toContain("still waiting");
+			const bearerGet = await worker.fetch(new Request(link, { headers: { Authorization: `Bearer ${admin.token}` } }), env, makeCtx());
+			expect(bearerGet.status).toBe(302);
+		});
+
+		it("refuses another account and accounts that are not on the allowlist", async () => {
+			const { worker, env } = setup();
+			const admin = await connectClient(worker, env);
+			const link = approvalLinkIn(textOf(await revokeCall(worker, env, admin.token, "x")()));
+			const intruder = await openLink(worker, env, { link, login: "intruder" });
+			expect(intruder.page.status).toBe(403);
+			expect(await intruder.page.text()).toContain("is not allowed to use this server");
+			const mona = await openLink(worker, { ...env, ALLOWED_GITHUB_USERS: "octocat,monalisa" }, { link, login: "monalisa" });
+			expect(mona.page.status).toBe(403);
+			expect(await mona.page.text()).toContain("This approval is for another GitHub account.");
+		});
+
+		it("refuses forged links and leaves other callbacks to the MCP sign-in", async () => {
+			const { worker, env } = setup();
+			const forged = await worker.fetch(new Request(`${ORIGIN}/approve?request=x.y`), env, makeCtx());
+			expect(forged.status).toBe(403);
+			const put = await worker.fetch(new Request(`${ORIGIN}/approve`, { method: "PUT" }), env, makeCtx());
+			expect(put.status).toBe(405);
+			const callback = await worker.fetch(new Request(`${ORIGIN}/callback?code=x&state=y`), env, makeCtx());
+			expect(callback.status).toBe(400);
 		});
 	});
 
@@ -883,7 +1046,7 @@ if (import.meta.vitest) {
 		});
 		const build = (routes: readonly RouteDefinition<TestEnv>[]) => {
 			const resolved = resolveConfig<TestEnv>({ name: "Test MCP", tools: [connect], routes });
-			const log = { warn: vi.fn(), error: vi.fn() };
+			const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
 			return resolved.ok
 				? buildWorker(resolved.value, { ...runtimeEffects, fetch: fakeGithub, log })
 				: expect.unreachable(resolved.error);

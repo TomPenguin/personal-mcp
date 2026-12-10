@@ -62,7 +62,7 @@ export function defineRoute<Env = Cloudflare.Env>(route: RouteDefinition<Env>): 
 }
 
 /** Paths the server uses itself. Routes may not use them. */
-export const RESERVED_PATHS: readonly string[] = ["/authorize", "/callback", "/token", "/register", "/mcp"];
+export const RESERVED_PATHS: readonly string[] = ["/authorize", "/callback", "/token", "/register", "/mcp", "/approve"];
 const RESERVED_PREFIXES: readonly string[] = ["/.well-known/", "/mcp/"];
 const METHODS: ReadonlySet<string> = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
 
@@ -81,7 +81,7 @@ function checkRoute(entry: unknown, index: number, routes: readonly RouteDefinit
 		return `Invalid route path ${JSON.stringify(route.path)}. Use an absolute path such as "/oauth/service/start".`;
 	}
 	if (RESERVED_PATHS.includes(route.path) || RESERVED_PREFIXES.some((prefix) => route.path.startsWith(prefix))) {
-		return `The route ${route.method} ${route.path} overlaps a path the server uses for sign-in or MCP. Choose another path.`;
+		return `The route ${route.method} ${route.path} overlaps a path the server uses for sign-in, approvals or MCP. Choose another path.`;
 	}
 	const first = routes.findIndex((other) => other.method === route.method && other.path === route.path);
 	return first < index ? `Two routes are defined for ${route.method} ${route.path}.` : undefined;
@@ -170,7 +170,7 @@ if (import.meta.vitest) {
 		});
 
 		it("refuses routes that overlap the server's paths", () => {
-			const paths = ["/authorize", "/callback", "/token", "/register", "/mcp", "/mcp/x", "/.well-known/x"];
+			const paths = ["/authorize", "/callback", "/token", "/register", "/mcp", "/approve", "/mcp/x", "/.well-known/x"];
 			const errors = paths.map((path) => errorOf(validateRoutes([{ ...echoUser, path }])));
 			expect(errors.every((error) => error?.includes("overlaps"))).toBe(true);
 		});

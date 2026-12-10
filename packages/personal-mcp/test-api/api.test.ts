@@ -1,6 +1,7 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { approvalLinkIn, formField } from "../test/support/approval.js";
 import mcpWorker from "./worker.js";
 
 const ORIGIN = "http://localhost:8788";
@@ -626,9 +627,8 @@ describe("admin MCP", () => {
 	it("does not revoke a client without a person's approval, and records why", async () => {
 		const admin = await connectClient();
 		const other = await connectClient();
-		const unsupported = await adminTool(admin.token, "revoke_client", { client_id: other.clientId });
-		expect(unsupported).toMatchObject({ isError: true });
-		expect(unsupported.text).toContain("cannot ask for approval");
+		const linked = await adminTool(admin.token, "revoke_client", { client_id: other.clientId });
+		expect(linked.text).toContain(`${ORIGIN}/approve?request=`);
 		const declined = await revokeWithAnswer(admin.token, other.clientId, { action: "decline" });
 		expect(declined.text).toContain("the person did not approve it");
 		const stillConnected = await rpc(other.token, 1, "tools/list", {});
@@ -641,7 +641,47 @@ describe("admin MCP", () => {
 			return read(attempt + 1);
 		};
 		const calls = await read();
-		expect(calls.map((call) => call.outcome)).toEqual(["declined", "confirmation_requested", "unsupported"]);
+		expect(calls.map((call) => call.outcome)).toEqual(["declined", "confirmation_requested", "approval_link_issued"]);
+	});
+
+	it("revokes a client for a client that cannot ask, once the person approves the link in a signed-in browser", async () => {
+		const admin = await connectClient();
+		const other = await connectClient();
+		const issued = await adminTool(admin.token, "revoke_client", { client_id: other.clientId });
+		const link = approvalLinkIn(issued.text);
+		const start = await worker.fetch(new Request(link, { headers: { Authorization: `Bearer ${admin.token}` } }));
+		expect(start.status).toBe(302);
+		const github = new URL(start.headers.get("Location") ?? "");
+		const loginCookies = storeCookies(NO_COOKIES, start);
+		const spy = mockGithub("octocat");
+		const query = new URLSearchParams({ code: "github-code", state: github.searchParams.get("state") ?? "" });
+		const callback = await worker.fetch(new Request(`${ORIGIN}/callback?${query.toString()}`, { headers: { Cookie: cookieHeader(loginCookies) } }));
+		spy.mockRestore();
+		expect(callback.status).toBe(302);
+		const cookies = storeCookies(loginCookies, callback);
+		const page = await worker.fetch(new Request(link, { headers: { Cookie: cookieHeader(cookies) } }));
+		const html = await page.text();
+		expect(html).toContain(`Disconnect the MCP client ${other.clientId}?`);
+		const form = new URLSearchParams({ request: formField(html, "request"), csrf: formField(html, "csrf"), decision: "approve" });
+		const post = (headers: Record<string, string>) =>
+			worker.fetch(new Request(`${ORIGIN}/approve`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers }, body: form }));
+		const withToken = await post({ Origin: ORIGIN, Authorization: `Bearer ${admin.token}` });
+		expect(withToken.status).toBe(403);
+		const approved = await post({ Origin: ORIGIN, Cookie: cookieHeader(cookies) });
+		expect(approved.status).toBe(200);
+		const revoked = await adminTool(admin.token, "revoke_client", { client_id: other.clientId });
+		expect(revoked.text).toContain(`Revoked client ${other.clientId}`);
+		const otherList = await rpc(other.token, 1, "tools/list", {});
+		expect(otherList.status).toBe(401);
+		const read = async (attempt = 0): Promise<readonly { readonly outcome: string }[]> => {
+			const result = await adminTool(admin.token, "recent_tool_calls", { tool: "revoke_client", client_id: admin.clientId });
+			const { calls } = JSON.parse(result.text || "{}") as { readonly calls: readonly { readonly outcome: string }[] };
+			if (calls.length >= 3 || attempt > 20) return calls;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			return read(attempt + 1);
+		};
+		const outcomes = await read();
+		expect(outcomes.map((call) => call.outcome)).toEqual(["ok", "approved_via_link", "approval_link_issued"]);
 	});
 
 	it("revokes another client, whose token then gets 401, and refuses to revoke itself", async () => {

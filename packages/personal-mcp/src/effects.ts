@@ -1,8 +1,9 @@
 /** Fetches a URL. Matches the global `fetch` for the calls this package makes. */
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** Writes warnings and errors to the Worker's logs. */
+/** Writes messages, warnings and errors to the Worker's logs. */
 export interface Logger {
+	readonly info: (...data: readonly unknown[]) => void;
 	readonly warn: (...data: readonly unknown[]) => void;
 	readonly error: (...data: readonly unknown[]) => void;
 }
@@ -51,6 +52,10 @@ export const runtimeEffects: Effects = {
 	 */
 	now: () => Date.now(),
 	log: {
+		/**
+		 *
+		 */
+		info: (...data) => { console.info(...data); },
 		/**
 		 *
 		 */

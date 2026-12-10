@@ -1,5 +1,6 @@
 import { createMcpHandler } from "agents/mcp/server";
 import { ADMIN_MCP_PATH, adminTools } from "./admin.js";
+import { approvalStoreFor } from "./approval.js";
 import { callLogFor, monitorToolCalls } from "./calls.js";
 import { type ClientDirectory } from "./clients.js";
 import { type ResolvedConfig } from "./config.js";
@@ -24,6 +25,8 @@ export interface McpRequest<Env> {
 	readonly effects: Effects;
 	/** The key that signs approval requests for tools that need a person's approval. */
 	readonly signingKey: string;
+	/** The origin of the approval page that approval links point to, for example `https://mcp.example.com`. */
+	readonly origin: string;
 	/** Extra values for the MCP handler's auth context. */
 	readonly props?: Readonly<Record<string, unknown>>;
 }
@@ -64,6 +67,8 @@ export function serveMcp<Env>(options: McpRequest<Env>): Promise<Response> {
 				currentClientId: options.clientId,
 			})
 		: config.tools;
+	const store = approvalStoreFor(env, effects.now);
+	const links = store && { store, origin: options.origin, clientId: options.clientId };
 	const handler = createMcpHandler(
 		() =>
 			buildServer({
@@ -72,7 +77,7 @@ export function serveMcp<Env>(options: McpRequest<Env>): Promise<Response> {
 				tools,
 				context,
 				invoke,
-				confirm: confirmCalls({ key: options.signingKey, effects }),
+				confirm: confirmCalls({ key: options.signingKey, effects, links }),
 			}),
 		{ route: isAdmin ? ADMIN_MCP_PATH : MCP_PATH, authContext: { props: { ...context.user, ...options.props } } },
 	);

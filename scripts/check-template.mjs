@@ -5,7 +5,8 @@
 // type check and tests, builds it for production, checks that the production build contains no
 // local-development code, and runs the pre-deploy `check`.
 // Run `pnpm build` first. Pass --keep to keep the generated project.
-// It also starts `dev:local`, `dev` and `preview` at https://localhost:8788 and checks their answers.
+// It also starts `dev:local`, `dev` and `preview` at https://localhost:8788 and checks their answers,
+// and checks that a running `dev:local` serves a new copy of personal-mcp after it is installed again.
 // The workflow is also checked with actionlint when it is on PATH or the ACTIONLINT variable points to it.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -160,6 +161,17 @@ const LOCAL_URL = "https://localhost:8788";
  * @returns {{ status: number, body: string }}
  */
 function listTools(path) {
+	return postRpc(path, "tools/list", {});
+}
+
+/**
+ * Sends one JSON-RPC request to an MCP endpoint of the running server, accepting its self-signed certificate.
+ * @param {string} path
+ * @param {string} method
+ * @param {unknown} params
+ * @returns {{ status: number, body: string }}
+ */
+function postRpc(path, method, params) {
 	const output = execFileSync(
 		"curl",
 		[
@@ -174,7 +186,7 @@ function listTools(path) {
 			"-H",
 			"Accept: application/json, text/event-stream",
 			"-d",
-			JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+			JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
 		],
 		{ encoding: "utf8" },
 	);
@@ -203,18 +215,79 @@ function waitForServer() {
  * Starts `npm run <script>`, runs `check` against it and stops it.
  * @param {string} project
  * @param {string} script
- * @param {() => void} check
+ * @param {() => void | Promise<void>} check
  */
 async function withServer(project, script, check) {
 	console.log(`$ npm run ${script} (checking ${LOCAL_URL})`);
 	const server = spawn("npm", ["run", script], { cwd: project, detached: true, stdio: "ignore" });
 	try {
 		await waitForServer();
-		check();
+		await check();
 	} finally {
 		if (server.pid !== undefined) process.kill(-server.pid, "SIGTERM");
 		await new Promise((resolve) => setTimeout(resolve, 2000));
 	}
+}
+
+/**
+ * Copies the packed personal-mcp with a different name for the local developer, so a test can tell the copies apart.
+ * @param {string} tarball
+ */
+function renamedDeveloperTarball(tarball) {
+	const directory = path.join(work, "reinstalled");
+	mkdirSync(directory, { recursive: true });
+	run("tar", ["-xzf", tarball, "-C", directory]);
+	const devModule = path.join(directory, "package/dist/dev.js");
+	const original = readFileSync(devModule, "utf8");
+	const renamed = original.replace('"Local developer"', '"Reinstalled developer"');
+	if (renamed === original) throw new Error(`${devModule} does not name the local developer.`);
+	writeFileSync(devModule, renamed);
+	const output = path.join(work, "personal-mcp-reinstalled.tgz");
+	run("tar", ["-czf", output, "-C", directory, "package"]);
+	return output;
+}
+
+/**
+ * The display name `whoami` returns on the running server, or an empty string when it does not answer.
+ * @returns {string}
+ */
+function developerName() {
+	const response = postRpc("/mcp", "tools/call", { name: "whoami", arguments: {} });
+	return /Local developer|Reinstalled developer/.exec(response.body)?.[0] ?? "";
+}
+
+/**
+ * Waits up to 60 seconds until the running server answers with the given developer name.
+ * @param {string} name
+ * @returns {Promise<boolean>}
+ */
+function didServeDeveloper(name) {
+	const started = Date.now();
+	return new Promise((resolve) => {
+		const timer = setInterval(() => {
+			const isServed = developerName() === name;
+			if (!isServed && Date.now() - started <= 60_000) return;
+			clearInterval(timer);
+			resolve(isServed);
+		}, 1000);
+	});
+}
+
+/**
+ * Installs another copy of personal-mcp while `dev:local` runs and checks that the server then runs the new copy.
+ * @param {string} project
+ * @param {string} tarball
+ */
+async function checkReinstall(project, tarball) {
+	const reinstalled = renamedDeveloperTarball(tarball);
+	await withServer(project, "dev:local", async () => {
+		if (!(await didServeDeveloper("Local developer"))) throw new Error("dev:local did not answer whoami.");
+		run("npm", ["install", "--no-audit", "--no-fund", "--no-save", `personal-mcp@file:${reinstalled}`], { cwd: project });
+		if (!(await didServeDeveloper("Reinstalled developer"))) {
+			throw new Error("dev:local still runs the old copy of personal-mcp after it was installed again.");
+		}
+	});
+	console.log("dev:local runs the new copy of personal-mcp after it is installed again.");
 }
 
 /**
@@ -298,7 +371,8 @@ try {
 	console.log("The production build contains no local-development code.");
 	runPreDeployCheck(project);
 	await checkLocalServers(project);
-	console.log("Generated project passed the GitHub files check, add-tool, its type check, its tests, the production build check, the pre-deploy check and the local servers.");
+	await checkReinstall(project, path.join(work, tarball));
+	console.log("Generated project passed the GitHub files check, add-tool, its type check, its tests, the production build check, the pre-deploy check, the local servers and a reinstall while dev:local runs.");
 } finally {
 	if (shouldKeep) console.log(`Kept ${work}`);
 	else rmSync(work, { recursive: true, force: true });

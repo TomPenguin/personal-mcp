@@ -60,7 +60,7 @@ export interface ToolTemplates {
 
 /** The `confirm` option of a new destructive tool: the question a person approves before each call. */
 const CONFIRM_OPTION = `
-	// Destructive tools run only after a person approves this question in their MCP client.
+	// Destructive tools run only after a person approves this question, in their MCP client or on the approval page.
 	// Say exactly what will change, using the input, for example the ID and name of what is deleted.
 	confirm: ({ text }) => \`Echo "\${text}"? This cannot be undone.\`,`;
 
@@ -71,6 +71,13 @@ const CONFIRM_TESTS = `
 		expect(await confirmationMessage({{TOOL_IDENTIFIER}}, { text: "hello" })).toBe('Echo "hello"? This cannot be undone.');
 		const declined = await callTool({{TOOL_IDENTIFIER}}, { text: "hello" }, { confirm: "decline" });
 		expect(resultText(declined)).toContain("was not run");
+	});
+
+	it("runs from a client that cannot ask only after the person approves the approval link", async () => {
+		const link = await callTool({{TOOL_IDENTIFIER}}, { text: "hello" }, { confirm: "link" });
+		expect(resultText(link)).toContain("/approve?request=");
+		const approved = await callTool({{TOOL_IDENTIFIER}}, { text: "hello" }, { confirm: "link-approve" });
+		expect(resultText(approved)).toBe("hello (asked by octocat)");
 	});`;
 
 /** Fills a tool template with the tool's name, variable name and effect. Destructive tools get an approval question. */
@@ -269,6 +276,7 @@ if (import.meta.vitest) {
 			expect(test).toContain('await callTool(searchNotes, { text: "hello" }, { confirm: "accept" });');
 			expect(test).toContain("expect(listTool(searchNotes).confirm).toBe(true);");
 			expect(test).toContain('expect(await confirmationMessage(searchNotes, { text: "hello" }))');
+			expect(test).toContain('{ confirm: "link-approve" }');
 			expect(test).not.toContain("{{");
 		});
 

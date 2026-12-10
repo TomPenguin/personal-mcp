@@ -5,6 +5,16 @@ import {
 	inputResponse,
 	type InputRequiredResult,
 } from "@modelcontextprotocol/server";
+import {
+	type ApprovalClaims,
+	APPROVAL_LINK_LIFETIME_MS,
+	approvalKey,
+	approvalLinkResult,
+	type ApprovalRecord,
+	type ApprovalStore,
+	approvalToken,
+	approvalUrl,
+} from "./approval.js";
 import { type Effects } from "./effects.js";
 import { base64Url } from "./github.js";
 import { signValue, verifyValue } from "./signing.js";
@@ -33,18 +43,23 @@ export const APPROVAL_SCHEMA: ElicitRequestFormParams["requestedSchema"] = {
 	required: ["approve"],
 };
 
+/** Where approval links are kept and where they point, for clients that cannot ask the person. */
+export interface LinkApprovalSettings {
+	readonly store: ApprovalStore;
+	/** The origin of the approval page, for example `https://mcp.example.com`. */
+	readonly origin: string;
+	/** The MCP client making the request. */
+	readonly clientId: string;
+}
+
 /** What the approval step needs: the key that signs approval requests, and the side effects it uses. */
 export interface ConfirmationSettings {
 	readonly key: string;
-	readonly effects: Pick<Effects, "hmac" | "sha256" | "now">;
+	readonly effects: Pick<Effects, "hmac" | "sha256" | "now" | "randomBytes">;
+	/** Approval links for clients that cannot ask the person. Without them, such clients are refused. */
+	readonly links?: LinkApprovalSettings;
 }
 
-/** What an approval request is bound to: the tool, the user and the exact input. */
-interface ApprovalClaims {
-	readonly tool: string;
-	readonly login: string;
-	readonly digest: string;
-}
 
 /** Whether the client declared that it can show a form to the person (MCP form elicitation). */
 export function canAskWithForm(capabilities: unknown): boolean {
@@ -75,7 +90,7 @@ const textResult = (text: string, isError: boolean): CallToolResult => ({
 	content: [{ type: "text", text }],
 });
 
-/** The result when the client cannot ask the person. */
+/** The result when the client cannot ask the person and the server cannot offer an approval link. */
 export const unsupportedResult = (tool: { readonly name: string }): CallToolResult =>
 	textResult(
 		`The tool "${tool.name}" was not run. It runs only after a person approves it, and this MCP client cannot ask for approval (it does not support MCP elicitation). Nothing was changed.`,
@@ -150,6 +165,56 @@ async function askForApproval<Env>(
 	});
 }
 
+interface PendingCall<Env> {
+	readonly tool: AnyToolDefinition<Env>;
+	readonly input: unknown;
+	readonly context: ToolContext<Env>;
+	readonly claims: ApprovalClaims;
+}
+
+/** The reply that hands an approval link to the model. */
+async function linkReply(
+	settings: ConfirmationSettings,
+	links: LinkApprovalSettings,
+	link: { readonly tool: { readonly name: string }; readonly record: ApprovalRecord; readonly isNew: boolean },
+): Promise<CallToolResult> {
+	const token = await approvalToken(settings.effects.hmac, settings.key, link.record);
+	return approvalLinkResult(link.tool, { url: approvalUrl(links.origin, token), message: link.record.message, isNew: link.isNew });
+}
+
+/** Issues a new approval link for a call and stores it until the person answers. */
+async function issueLink<Env>(settings: ConfirmationSettings, links: LinkApprovalSettings, call: PendingCall<Env>): Promise<ConfirmationCheck> {
+	const record: ApprovalRecord = {
+		...call.claims,
+		id: base64Url(settings.effects.randomBytes(16)),
+		effect: call.tool.effect,
+		clientId: links.clientId,
+		message: await confirmationText(call.tool, call.input, call.context),
+		status: "pending",
+		expires: settings.effects.now() + APPROVAL_LINK_LIFETIME_MS,
+	};
+	await links.store.put(approvalKey(record), record);
+	return stop(await linkReply(settings, links, { tool: call.tool, record, isNew: true }), "approval_link_issued");
+}
+
+/**
+ * The approval step for clients that cannot ask the person: the first call returns an approval link,
+ * and the same call runs once after the person approved it on the approval page.
+ */
+async function approveByLink<Env>(settings: ConfirmationSettings, links: LinkApprovalSettings, call: PendingCall<Env>): Promise<ConfirmationCheck> {
+	const key = approvalKey(call.claims);
+	const saved = await links.store.get(key);
+	const record = saved !== undefined && saved.expires > settings.effects.now() ? saved : undefined;
+	if (record === undefined) {
+		return issueLink(settings, links, call);
+	}
+	if (record.status === "pending") {
+		return stop(await linkReply(settings, links, { tool: call.tool, record, isNew: false }), "approval_pending");
+	}
+	await links.store.delete(key);
+	return record.status === "approved" ? { ok: true } : stop(declinedResult(call.tool), "declined");
+}
+
 /**
  * Builds the approval step for tool calls.
  *
@@ -157,17 +222,23 @@ async function askForApproval<Env>(
  * for the person's approval (MCP multi-round-trip elicitation) and the tool does not run. The client
  * shows the question, then repeats the call with the answer. The tool runs only when the person
  * accepted and ticked "Approve", and the answer belongs to an unexpired request that this server
- * signed for the same tool, user and input. Clients that cannot ask the person are refused.
+ * signed for the same tool, user and input.
+ *
+ * Clients that cannot ask the person get an approval link instead (see `settings.links`). The person
+ * opens it in their browser, signs in with the same GitHub account and approves or declines. The same
+ * call, with the same input, then runs once. Without `settings.links`, such clients are refused.
  */
 export function confirmCalls<Env>(settings: ConfirmationSettings): ConfirmCall<Env> {
 	return async (tool, input, context, request) => {
 		if (!requiresConfirmation(tool)) {
 			return { ok: true };
 		}
-		if (!canAskWithForm(request.capabilities)) {
-			return stop(unsupportedResult(tool), "unsupported");
-		}
 		const claims = { tool: tool.name, login: context.user.login, digest: await digestOf(settings.effects, input) };
+		if (!canAskWithForm(request.capabilities)) {
+			return settings.links
+				? approveByLink(settings, settings.links, { tool, input, context, claims })
+				: stop(unsupportedResult(tool), "unsupported");
+		}
 		const answer = inputResponse(request.responses, CONFIRMATION_KEY);
 		if (answer.kind !== "elicit") {
 			return stop(await askForApproval(settings, { tool, input, context }, claims), "confirmation_requested");
@@ -186,6 +257,7 @@ if (import.meta.vitest) {
 	const { createMcpHandler } = await import("agents/mcp/server");
 	const { z } = await import("zod");
 	const { buildServer, defineTool } = await import("./tool.js");
+	const { decideApproval, memoryApprovalStore } = await import("./approval.js");
 
 	const effectsAt = (time: number): ConfirmationSettings["effects"] => ({ ...runtimeEffects, now: () => time });
 	const settings: ConfirmationSettings = { key: "test-signing-key", effects: effectsAt(1000) };
@@ -352,6 +424,70 @@ if (import.meta.vitest) {
 		it("asks again when the answer is not an elicitation result", async () => {
 			const result = await check({ responses: { confirm: { roots: [] } } });
 			expect(result).toMatchObject({ ok: false, outcome: "confirmation_requested" });
+		});
+	});
+
+	/** The text of the result a call stopped with. */
+	const textOf = (check: ConfirmationCheck): string => (check.ok ? "" : ((check.reply as CallToolResult).content[0] as { text: string }).text);
+
+	describe("confirmCalls with approval links", () => {
+		const ORIGIN = "https://mcp.example.com";
+
+		const callWith = (store: ApprovalStore, options: { readonly input?: unknown; readonly at?: number; readonly login?: string } = {}) =>
+			confirmCalls<unknown>({ ...settings, effects: effectsAt(options.at ?? 1000), links: { store, origin: ORIGIN, clientId: "client-1" } })(
+				tool,
+				options.input ?? { id: "n1" },
+				options.login === undefined ? context : { ...context, user: { login: options.login, name: options.login } },
+				{ capabilities: {}, responses: undefined, state: undefined },
+			);
+		const tokenIn = (text: string): string => new URL(/https:\S+/.exec(text)?.[0] ?? ORIGIN).searchParams.get("request") ?? "";
+		/** Answers the approval link in `text` and reports whether the answer was recorded. */
+		const isAnswered = async (store: ApprovalStore, text: string, decision: "approved" | "declined") => {
+			const decided = await decideApproval({ store, effects: effectsAt(1000), key: settings.key, token: tokenIn(text), login: "octocat" }, decision);
+			return decided.ok;
+		};
+
+		it("returns a link, keeps waiting, and runs once after the person approves", async () => {
+			const store = memoryApprovalStore();
+			const issued = await callWith(store);
+			expect(issued).toMatchObject({ ok: false, outcome: "approval_link_issued" });
+			expect(textOf(issued)).toContain(`${ORIGIN}/approve?request=`);
+			expect(textOf(issued)).toContain("Delete note n1 of octocat? This cannot be undone.");
+			const pending = await callWith(store);
+			expect(pending).toMatchObject({ ok: false, outcome: "approval_pending" });
+			expect(tokenIn(textOf(pending))).toBe(tokenIn(textOf(issued)));
+			expect(await isAnswered(store, textOf(issued), "approved")).toBe(true);
+			expect(await callWith(store, { input: { id: "n2" } })).toMatchObject({ outcome: "approval_link_issued" });
+			expect(await callWith(store, { login: "mona" })).toMatchObject({ outcome: "approval_link_issued" });
+			expect(await callWith(store)).toEqual({ ok: true });
+			expect(await callWith(store)).toMatchObject({ outcome: "approval_link_issued" });
+		});
+
+		it("does not run after the person declines, and issues a new link on the next call", async () => {
+			const store = memoryApprovalStore();
+			const issued = await callWith(store);
+			expect(await isAnswered(store, textOf(issued), "declined")).toBe(true);
+			expect(await callWith(store)).toEqual({ ok: false, reply: declinedResult(tool), outcome: "declined" });
+			expect(await callWith(store)).toMatchObject({ outcome: "approval_link_issued" });
+		});
+
+		it("issues a new link once the old one expired, and never runs on an expired approval", async () => {
+			const store = memoryApprovalStore();
+			const issued = await callWith(store);
+			expect(await isAnswered(store, textOf(issued), "approved")).toBe(true);
+			const later = await callWith(store, { at: 1000 + APPROVAL_LINK_LIFETIME_MS });
+			expect(later).toMatchObject({ ok: false, outcome: "approval_link_issued" });
+			expect(tokenIn(textOf(later))).not.toBe(tokenIn(textOf(issued)));
+		});
+
+		it("still lets clients that can ask use the question in the client", async () => {
+			const store = memoryApprovalStore();
+			const asked = await confirmCalls<unknown>({ ...settings, links: { store, origin: ORIGIN, clientId: "c" } })(tool, { id: "n1" }, context, {
+				capabilities: elicitation,
+				responses: undefined,
+				state: undefined,
+			});
+			expect(asked).toMatchObject({ ok: false, outcome: "confirmation_requested" });
 		});
 	});
 

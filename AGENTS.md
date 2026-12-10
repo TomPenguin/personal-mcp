@@ -6,7 +6,7 @@ Rules for AI coding agents and contributors working on this repository.
 
 | Path | Contents |
 | --- | --- |
-| `packages/personal-mcp` | The library. `createPersonalMcp` builds a Cloudflare Worker with GitHub sign-in, the `ALLOWED_GITHUB_USERS` allowlist, the approval page, `/mcp` and the admin endpoint `/mcp/admin`. Subpaths: `personal-mcp/testing` (`callTool`, `listTool`) and `personal-mcp/dev` (local server without sign-in). |
+| `packages/personal-mcp` | The library. `createPersonalMcp` builds a Cloudflare Worker with GitHub sign-in, the `ALLOWED_GITHUB_USERS` allowlist, the approval page for clients, the approval page for tool calls at `/approve`, `/mcp` and the admin endpoint `/mcp/admin`. Subpaths: `personal-mcp/testing` (`callTool`, `listTool`) and `personal-mcp/dev` (local server without sign-in). |
 | `packages/create-personal-mcp` | The CLI: creates a project from `template/`, adds tools (`add-tool`) and checks a project before deployment (`check`). |
 | `packages/create-personal-mcp/template` | The project users get. It has its own `AGENTS.md` for agents working in generated projects. |
 | `tools/eslint-config` | The lint configuration, re-exported by `eslint.config.js`. |
@@ -77,7 +77,7 @@ pnpm test:template   # generate a project, add a tool, run its checks, build it 
 - `personal-mcp/dev` is never imported by the main entry or by a production entry point. This is ensured by the build, not by runtime checks: the production entry does not import it, lint forbids the import, and `pnpm test:template` verifies that the production bundle does not contain its marker.
 - Tool call records never contain inputs, outputs or secrets.
 - Every tool declares its `effect`. Admin tools that change state are `destructive`.
-- Tools that require approval (`confirm`, on by default for destructive tools) run only after a person approves through MCP elicitation. When the client cannot ask, the call is refused; never fall back to running the tool.
+- Tools that require approval (`confirm`, on by default for destructive tools) run only after a person approves: through MCP elicitation, or, when the client cannot ask, on the approval page at `/approve`. The approval page answers only a browser session signed in with GitHub as the same allowed account (the local developer on the local server), with a form token tied to that session and a same-origin request. Never let the MCP endpoint, a bearer token or the model approve a call, and never fall back to running the tool without an approval.
 
 ## Dependencies
 

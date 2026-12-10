@@ -99,9 +99,16 @@ Tools with `confirm` run only after a person approves each call. The server asks
 
 When the person declines or cancels, the tool does not run and the result says that nothing was changed. Each approval holds only for the same tool, user and input, for 10 minutes.
 
-The tool does not run at all when the client cannot ask the person. Asking needs a client on MCP protocol version 2026-07-28 that supports elicitation, such as a recent Claude Code. Clients on earlier protocol versions, and clients without elicitation, get an error result instead. Set `confirm: false` on a destructive tool only when it must work in those clients.
+Asking in the client needs MCP protocol version 2026-07-28 and elicitation, as in a recent Claude Code. Other clients, such as claude.ai and Claude Desktop, get an approval link instead, and the tool does not run:
 
-The call log records why a call stopped at this step: `confirmation_requested`, `declined` or `unsupported`.
+1. The result asks the model to show the person a link to `/approve` on your server. The link is signed, expires after 10 minutes and holds only for the same tool, user and input.
+2. The person opens it in a browser and signs in with GitHub. The account must be on the allowlist and must be the account that called the tool. On the local server started with `personal-mcp/dev`, the browser acts as the local developer.
+3. The page shows the same text as the question in the client, with Approve and Decline.
+4. After they approve, the model calls the tool again with the same input, and it runs once. After they decline, the repeated call returns that nothing was changed.
+
+Only the browser can answer: the page needs the session cookie from the GitHub sign-in, a form token tied to that session and a same-origin request. The MCP endpoint and its bearer tokens cannot approve a call. Approval links are stored in the `OAUTH_KV` namespace. Without it, clients that cannot ask get an error result instead.
+
+The call log records why a call stopped at this step: `confirmation_requested`, `approval_link_issued`, `approval_pending`, `declined` or `unsupported`. Answers on the approval page are recorded as `approved_via_link` and `declined_via_link`.
 
 `whoami` is included as an example. It returns the signed-in account.
 
@@ -169,7 +176,7 @@ The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `
 | `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
 | `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Runs only after you approve it in the client. A client cannot revoke itself. |
 
-Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome (`ok`, `error`, `rate_limited`, `confirmation_requested`, `declined` or `unsupported`) and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
+Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome (`ok`, `error`, `rate_limited`, `confirmation_requested`, `approval_link_issued`, `approval_pending`, `approved_via_link`, `declined_via_link`, `declined` or `unsupported`) and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
 
 In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connection of that account stops at once. Set `adminMcp: false` in `createPersonalMcp` to turn the admin endpoint off.
 
@@ -215,7 +222,7 @@ npm run typecheck && npm test
 npm run dev:local                        # try it in an MCP client without signing in
 ```
 
-Tests call tools directly with `callTool` from `personal-mcp/testing`, without signing in or starting a server. For tools that ask for approval, pass the person's answer: `callTool(tool, input, { confirm: "accept" })`, or `"decline"`, `"cancel"` or `"unsupported"`.
+Tests call tools directly with `callTool` from `personal-mcp/testing`, without signing in or starting a server. For tools that ask for approval, pass the person's answer: `callTool(tool, input, { confirm: "accept" })`, or `"decline"` or `"cancel"`. For clients that cannot ask, `"link"` returns the result with the approval link, and `"link-approve"` and `"link-decline"` answer it on the approval page and call the tool again. `"unsupported"` is a client that cannot ask when no link can be offered.
 
 ## Configuration
 

@@ -152,6 +152,92 @@ export function errorPage(message: string, status: number): Response {
 	);
 }
 
+/** What the page for an approval link shows, and the values its form posts back. */
+export interface ApprovalPageOptions {
+	readonly server: { readonly name: string };
+	/** The GitHub account the approval is for. */
+	readonly login: string;
+	readonly tool: string;
+	/** The approval text written by the tool. */
+	readonly message: string;
+	/** The signed `request` value of the link. */
+	readonly request: string;
+	/** The token that ties the form to this browser session. */
+	readonly csrf: string;
+	/** Headers to send with the page, such as the session cookie. */
+	readonly headers?: Headers;
+}
+
+/**
+ * Headers for the approval page. Its form must send the `Origin` header,
+ * which browsers replace with `null` under the `no-referrer` policy.
+ */
+const approvalHeaders = (headers?: Headers): Headers =>
+	new Headers([
+		...[...pageHeaders(headers)].filter(([name]) => name.toLowerCase() !== "referrer-policy"),
+		["Referrer-Policy", "same-origin"],
+	]);
+
+/** The page where a person approves or declines a tool call from an approval link. */
+export function approvalPage(options: ApprovalPageOptions): Response {
+	return new Response(
+		page(
+			"Approve a tool call",
+			`<p class="server"><strong>${escapeHtml(options.server.name)}</strong></p>
+<div class="card">
+<h1>Approve this tool call?</h1>
+<p class="warning">${escapeHtml(options.message)}</p>
+<dl>
+<dt>Tool</dt><dd>${escapeHtml(options.tool)}</dd>
+<dt>Account</dt><dd>${escapeHtml(options.login)}</dd>
+</dl>
+<p>Approve only if you asked your AI app to do this. After you approve, the tool runs once, when your AI app calls it again with the same input.</p>
+<form method="post" action="/approve">
+<input type="hidden" name="request" value="${escapeHtml(options.request)}">
+<input type="hidden" name="csrf" value="${escapeHtml(options.csrf)}">
+<div class="actions">
+<button type="submit" name="decision" value="decline">Decline</button>
+<button type="submit" name="decision" value="approve" class="primary">Approve</button>
+</div>
+</form>
+</div>`,
+		),
+		{ status: 200, headers: approvalHeaders(options.headers) },
+	);
+}
+
+/** Shown after the person answered an approval link. */
+export function approvalAnsweredPage(decision: "approved" | "declined"): Response {
+	const [title, text] =
+		decision === "approved"
+			? ["Approved", "Go back to your AI app and ask it to continue. It can now run the tool once, with the same input."]
+			: ["Declined", "The tool will not run. Your AI app is told so when it calls the tool again."];
+	return htmlResponse(page(title, `<div class="card">\n<h1>${title}</h1>\n<p>${text}</p>\n</div>`), 200);
+}
+
+/** Why an approval link cannot be shown or answered. */
+export type ApprovalPageProblem = "invalid" | "expired" | "answered" | "other_user" | "unverified";
+
+const INVALID_LINK: readonly [number, string] = [403, "This approval link is not valid or has expired. Ask your AI app to call the tool again for a new link."];
+
+const PROBLEMS: ReadonlyMap<ApprovalPageProblem, readonly [number, string]> = new Map<ApprovalPageProblem, readonly [number, string]>([
+	["invalid", INVALID_LINK],
+	["expired", [410, "This approval link has expired or was replaced by a newer one. Ask your AI app to call the tool again for a new link."]],
+	["answered", [409, "This request was already answered. Each approval link can be answered once."]],
+	["other_user", [403, "This approval is for another GitHub account. Sign in to GitHub with that account and open the link again."]],
+	["unverified", [403, "The answer could not be verified. Open the approval link again and answer on that page."]],
+]);
+
+/** Shown when an approval link cannot be shown or answered. */
+export function approvalProblemPage(problem: ApprovalPageProblem, headers?: Headers): Response {
+	const [status, text] = PROBLEMS.get(problem) ?? INVALID_LINK;
+	return htmlResponse(
+		page("Approval not possible", `<div class="card">\n<h1>Approval not possible</h1>\n<p>${escapeHtml(text)}</p>\n</div>`),
+		status,
+		headers,
+	);
+}
+
 /* v8 ignore start -- the unit tests of this file */
 if (import.meta.vitest) {
 	const { describe, expect, it } = import.meta.vitest;
@@ -237,6 +323,36 @@ if (import.meta.vitest) {
 			const response = errorPage("Bad <thing>", 502);
 			expect(response.status).toBe(502);
 			expect(await response.text()).toContain("Bad &lt;thing&gt;");
+		});
+	});
+
+	describe("approval pages", () => {
+		it("show the escaped request with a form that posts back the link and the session token", async () => {
+			const response = approvalPage({
+				server: { name: "My <MCP>" },
+				login: "octocat",
+				tool: "delete_note",
+				message: "Delete <note> n1?",
+				request: "a.b",
+				csrf: "c.d",
+				headers: new Headers({ "Set-Cookie": "s=1" }),
+			});
+			const html = await response.text();
+			expect(html).toContain("Delete &lt;note&gt; n1?");
+			expect(html).toContain("My &lt;MCP&gt;");
+			expect(html).toContain('name="request" value="a.b"');
+			expect(html).toContain('name="csrf" value="c.d"');
+			expect(html).toContain('action="/approve"');
+			expect(response.headers.get("Referrer-Policy")).toBe("same-origin");
+			expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+			expect(response.headers.getSetCookie()).toEqual(["s=1"]);
+		});
+
+		it("confirm the answer and explain problems with a fitting status", async () => {
+			expect(await approvalAnsweredPage("approved").text()).toContain("It can now run the tool once");
+			expect(await approvalAnsweredPage("declined").text()).toContain("The tool will not run.");
+			const statuses = (["invalid", "expired", "answered", "other_user", "unverified"] as const).map((problem) => approvalProblemPage(problem).status);
+			expect(statuses).toEqual([403, 410, 409, 403, 403]);
 		});
 	});
 

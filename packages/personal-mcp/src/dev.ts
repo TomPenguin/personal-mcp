@@ -1,3 +1,7 @@
+import { approvalStoreFor } from "./approval.js";
+import { handleApprovalPage } from "./approval-page.js";
+import { BUILD } from "./build.js";
+import { callLogFor } from "./calls.js";
 import { type PersonalMcpConfig, resolveConfig } from "./config.js";
 import { runtimeEffects } from "./effects.js";
 import { configError } from "./errors.js";
@@ -58,11 +62,25 @@ export function createDevMcp<Env = Cloudflare.Env>(
 		const key = (env as { readonly COOKIE_ENCRYPTION_KEY?: string }).COOKIE_ENCRYPTION_KEY;
 		return key === undefined || key === "" ? DEV_SIGNING_KEY : key;
 	};
+	runtimeEffects.log.info(`${BUILD}: serving "${resolved.value.name}" for local development as ${user.login}`);
+	const approvalPage = (request: Request, env: Env) =>
+		handleApprovalPage(request, {
+			server: { name: resolved.value.name },
+			key: keyOf(env),
+			effects: runtimeEffects,
+			store: approvalStoreFor(env, runtimeEffects.now),
+			identity: { kind: "local", user },
+			calls: callLogFor(env, runtimeEffects.now),
+		});
 	return {
-		fetch: (request, env, ctx) => {
+		fetch: async (request, env, ctx) => {
 			const route = findRoute(routes, request);
 			if (route) {
 				return runRoute(route, request, env, { key: keyOf(env), effects: runtimeEffects });
+			}
+			const approval = await approvalPage(request, env);
+			if (approval) {
+				return approval;
 			}
 			const origin = new URL(request.url).origin;
 			const link = (path: string, params?: Readonly<Record<string, string>>) =>
@@ -77,6 +95,7 @@ export function createDevMcp<Env = Cloudflare.Env>(
 				clients: emptyClientDirectory,
 				effects: runtimeEffects,
 				signingKey: keyOf(env),
+				origin,
 				props: { note: DEV_MARKER },
 			});
 		},
@@ -98,7 +117,7 @@ if (import.meta.vitest) {
 		readonly content: readonly { readonly text: string }[];
 	}
 
-	const rpc = async (worker: PersonalMcpWorker<object>, method: string, params: unknown) => {
+	const rpc = async (worker: PersonalMcpWorker<object>, method: string, params: unknown, env: object = {}) => {
 		const response = await worker.fetch(
 			new Request("http://localhost:8787/mcp", {
 				method: "POST",
@@ -110,7 +129,7 @@ if (import.meta.vitest) {
 				},
 				body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
 			}),
-			{},
+			env,
 			ctx,
 		);
 		const text = await response.text();
@@ -149,6 +168,40 @@ if (import.meta.vitest) {
 			expect(await viaLink.json()).toEqual(DEV_USER);
 			const withKey = await worker.fetch(new Request(link), { COOKIE_ENCRYPTION_KEY: "another-key" }, ctx);
 			expect(withKey.status).toBe(403);
+		});
+
+		it("lets the local developer answer approval links in the browser", async () => {
+			const { defineTool } = await import("./tool.js");
+			const { memoryKv } = await import("../test/support/memory-kv.js");
+			const { approvalLinkIn, firstCookie, formField } = await import("../test/support/approval.js");
+			const removal = defineTool({ name: "remove", description: "Removes.", effect: "destructive", run: () => "Removed" });
+			const worker = createDevMcp<object>({ name: "Dev MCP", tools: [removal] });
+			const env = { OAUTH_KV: memoryKv() };
+			const issued = firstText(await rpc(worker, "tools/call", { name: "remove", arguments: {} }, env));
+			const link = approvalLinkIn(issued);
+			expect(link.startsWith("http://localhost:8787/approve?request=")).toBe(true);
+			const page = await worker.fetch(new Request(link), env, ctx);
+			expect(page.status).toBe(200);
+			const html = await page.text();
+			expect(html).toContain("Allow the tool &quot;remove&quot; to run? It cannot be undone.");
+			const session = firstCookie(page);
+			const form = new URLSearchParams({ request: formField(html, "request"), csrf: formField(html, "csrf"), decision: "approve" });
+			const post = (cookie: string) =>
+				worker.fetch(
+					new Request("http://localhost:8787/approve", {
+						method: "POST",
+						headers: { Origin: "http://localhost:8787", Cookie: cookie, "Content-Type": "application/x-www-form-urlencoded" },
+						body: form,
+					}),
+					env,
+					ctx,
+				);
+			const [refused, approved] = [await post(""), await post(session)];
+			expect([refused.status, approved.status]).toEqual([403, 200]);
+			const ran = await rpc(worker, "tools/call", { name: "remove", arguments: {} }, env);
+			expect(firstText(ran)).toBe("Removed");
+			const again = await worker.fetch(new Request(link, { headers: { Cookie: session } }), env, ctx);
+			expect(again.status).toBe(410);
 		});
 
 		it("refuses an invalid configuration", () => {

@@ -96,7 +96,9 @@ export interface ToolDefinition<Env = Cloudflare.Env, Input extends StandardSche
 	 * The server asks the person through the MCP client (MCP elicitation), so the model and the
 	 * client's auto-approve settings cannot answer for them. The tool runs only when the person approves.
 	 * When they decline, the result says that nothing was done. When the client cannot ask
-	 * (it does not support elicitation), the tool does not run and the result says why.
+	 * (it does not support elicitation), the tool does not run: the result holds an approval link
+	 * for the person to open in their browser, signed in with the same GitHub account. Once they
+	 * approve, the same call with the same input runs once.
 	 */
 	confirm?: boolean | ConfirmationText<Env, Input>;
 	/** Runs the tool. Input has already been validated against `input`. */
@@ -167,11 +169,18 @@ export type ToolCallReply = CallToolResult | InputRequiredResult;
 /**
  * Why a tool call stopped before the tool ran.
  *
- * - `"confirmation_requested"`: the server asked the person to approve the call.
+ * - `"confirmation_requested"`: the server asked the person to approve the call through the MCP client.
+ * - `"approval_link_issued"`: the MCP client cannot ask the person, so the server returned an approval link instead.
+ * - `"approval_pending"`: the call was repeated before the person answered the approval link.
  * - `"declined"`: the person declined or cancelled, or the approval was invalid or expired.
- * - `"unsupported"`: the MCP client cannot ask the person, so the call was refused.
+ * - `"unsupported"`: the MCP client cannot ask the person and the server cannot offer an approval link, so the call was refused.
  */
-export type ConfirmationOutcome = "confirmation_requested" | "declined" | "unsupported";
+export type ConfirmationOutcome =
+	| "confirmation_requested"
+	| "approval_link_issued"
+	| "approval_pending"
+	| "declined"
+	| "unsupported";
 
 /** What one tool call produced, and why it stopped when the tool did not run. */
 export interface ToolRun {
