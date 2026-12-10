@@ -1,5 +1,4 @@
 import { bindings, defineConfig } from "cf/config";
-import { TOOL_CALL_LIMIT } from "./src/limits.ts";
 
 export default defineConfig(({ mode }) => ({
 	worker: {
@@ -14,8 +13,10 @@ export default defineConfig(({ mode }) => ({
 			OAUTH_KV: bindings.kv(),
 			// Records tool calls for the admin tools at /mcp/admin. Created on the first `cf deploy`.
 			CALL_LOG: bindings.d1(),
-			// Limits tool calls per MCP client and user. The namespace is any number unique in your account.
-			TOOL_CALL_LIMITER: bindings.rateLimit({ namespace: "1001", simple: TOOL_CALL_LIMIT }),
+			// Limits tool calls per MCP client and user: `limit` calls every `period` seconds (10 or 60).
+			// Use the same values as src/limits.ts; `npm run check` compares them.
+			// The namespace is any number unique among the rate limiters in your account.
+			TOOL_CALL_LIMITER: bindings.rateLimit({ namespace: "1001", simple: { limit: 60, period: 60 } }),
 			// Comma-separated GitHub usernames allowed to connect, for example "octocat,monalisa".
 			ALLOWED_GITHUB_USERS: bindings.secret(),
 			// From your GitHub OAuth app.

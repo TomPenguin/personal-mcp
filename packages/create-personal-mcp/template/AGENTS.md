@@ -9,7 +9,7 @@ Instructions for AI coding agents working on this MCP server.
 - `src/index.ts` is the deployed server. It requires GitHub sign-in and the `ALLOWED_GITHUB_USERS` allowlist.
 - `src/dev.ts` is the local server without sign-in. It is for local testing only and is never deployed.
 - `cloudflare.config.ts` declares the Worker, its bindings and its secrets.
-- `src/limits.ts` sets how many tool calls a client may make per minute.
+- `src/limits.ts` and `TOOL_CALL_LIMITER` in `cloudflare.config.ts` set how many tool calls a client may make. Keep their values the same; `npm run check` compares them.
 - `test/` holds tests of the whole server.
 
 ## Add a tool
@@ -119,7 +119,7 @@ Register two redirect URIs with the other service: `https://localhost:8788/oauth
 
 `/mcp/admin` serves built-in admin tools: `list_clients`, `recent_tool_calls`, `rate_limit_status` (read) and `revoke_client` (destructive, one client ID at a time, never the calling client). The user adds it to their MCP client as a separate connector with the same sign-in. Managing connections happens only through these tools. In an emergency the user removes the account from `ALLOWED_GITHUB_USERS`, which stops all its connections at once.
 
-Tool calls are recorded in the `CALL_LOG` D1 database without inputs or outputs, and limited per client and user by `TOOL_CALL_LIMITER`. Change the limit in `src/limits.ts` only.
+Tool calls are recorded in the `CALL_LOG` D1 database without inputs or outputs, and limited per client and user by `TOOL_CALL_LIMITER`. To change the limit, change both `src/limits.ts` and `TOOL_CALL_LIMITER` in `cloudflare.config.ts`.
 
 ## Repository
 

@@ -151,7 +151,7 @@ The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `
 | `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
 | `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Clients ask before running it. A client cannot revoke itself. |
 
-Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default (`src/limits.ts`). A client over the limit gets an error result.
+Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
 
 In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connection of that account stops at once. Set `adminMcp: false` in `createPersonalMcp` to turn the admin endpoint off.
 

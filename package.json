@@ -1,6 +1,7 @@
 {
   "name": "personal-mcp-monorepo",
   "private": true,
+  "type": "module",
   "license": "MIT",
   "packageManager": "pnpm@12.16.1",
   "scripts": {

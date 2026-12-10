@@ -293,21 +293,46 @@ export function checkToolEffects(sources: readonly ProjectFile[]): CheckResult {
 	);
 }
 
-/** Checks that the rate limit binding is configured and reports the limit and whether the admin endpoint is on. */
+/** Reads `limit` and `period` from the first object in `text` that has both. */
+function readLimit(text: string): { readonly limit: string; readonly period: string } | undefined {
+	const limit = /\blimit\s*:\s*(\d+)/.exec(text)?.[1];
+	const period = /\bperiod\s*:\s*(\d+)/.exec(text)?.[1];
+	return limit && period ? { limit, period } : undefined;
+}
+
+/** Describes how the applied limit differs from the reported one, or returns `undefined` when they agree or one is unknown. */
+function limitMismatch(
+	applied: ReturnType<typeof readLimit>,
+	reported: ReturnType<typeof readLimit>,
+): string | undefined {
+	const areConsistent = !applied || !reported || (applied.limit === reported.limit && applied.period === reported.period);
+	return areConsistent
+		? undefined
+		: `cloudflare.config.ts applies ${applied.limit} per ${applied.period} seconds, but src/limits.ts says ${reported.limit} per ${reported.period} seconds.`;
+}
+
+/**
+ * Checks that the rate limit binding is configured with the same values as `src/limits.ts`,
+ * and reports the limit and whether the admin endpoint is on.
+ */
 export function checkRateLimit(options: { readonly config: string; readonly limits: string | undefined; readonly index: string | undefined }): CheckResult {
 	const title = CHECK_TITLES.rateLimit;
-	const hasBinding = /^\s*TOOL_CALL_LIMITER\s*:\s*bindings\.rateLimit\(/m.test(withoutComments(options.config));
-	if (!hasBinding) {
+	const binding = /^\s*TOOL_CALL_LIMITER\s*:\s*bindings\.rateLimit\((.*)$/m.exec(withoutComments(options.config));
+	if (!binding) {
 		return fail(
 			title,
 			"cloudflare.config.ts has no TOOL_CALL_LIMITER binding, so tool calls are not limited.",
-			'Add `TOOL_CALL_LIMITER: bindings.rateLimit({ namespace: "1001", simple: TOOL_CALL_LIMIT })` to `env` in cloudflare.config.ts.',
+			'Add `TOOL_CALL_LIMITER: bindings.rateLimit({ namespace: "1001", simple: { limit: 60, period: 60 } })` to `env` in cloudflare.config.ts.',
 		);
 	}
-	const limits = withoutComments(options.limits ?? "");
-	const limit = /\blimit\s*:\s*(\d+)/.exec(limits)?.[1];
-	const period = /\bperiod\s*:\s*(\d+)/.exec(limits)?.[1];
-	const rate = limit && period ? `${limit} tool calls per ${period} seconds per client and user` : "TOOL_CALL_LIMITER is set";
+	const applied = readLimit(binding[1] ?? "");
+	const reported = readLimit(withoutComments(options.limits ?? ""));
+	const mismatch = limitMismatch(applied, reported);
+	if (mismatch !== undefined) {
+		return fail(title, mismatch, "Use the same limit and period in TOOL_CALL_LIMITER in cloudflare.config.ts and in src/limits.ts.");
+	}
+	const shown = applied ?? reported;
+	const rate = shown ? `${shown.limit} tool calls per ${shown.period} seconds per client and user` : "TOOL_CALL_LIMITER is set";
 	const isAdminOff = /\badminMcp\s*:\s*false\b/.test(withoutComments(options.index ?? ""));
 	return pass(title, `${rate}. Admin MCP at /mcp/admin: ${isAdminOff ? "off" : "on"}.`);
 }
@@ -484,7 +509,7 @@ if (import.meta.vitest) {
 		"\tworker: {",
 		'\t\tname: "my-mcp",',
 		"\t\tenv: {",
-		'\t\t\tTOOL_CALL_LIMITER: bindings.rateLimit({ namespace: "1001", simple: TOOL_CALL_LIMIT }),',
+		'\t\t\tTOOL_CALL_LIMITER: bindings.rateLimit({ namespace: "1001", simple: { limit: 30, period: 10 } }),',
 		"\t\t\tALLOWED_GITHUB_USERS: bindings.secret(),",
 		"\t\t\tGITHUB_CLIENT_ID: bindings.secret(),",
 		"\t\t\t// WEATHER_API_KEY: bindings.secret(),",
@@ -661,7 +686,15 @@ if (import.meta.vitest) {
 
 		it("reports when the admin endpoint is off and when the limit cannot be read", () => {
 			const result = checkRateLimit({ config: CONFIG, limits: undefined, index: "createPersonalMcp({ adminMcp: false });" });
-			expect(result.detail).toBe("TOOL_CALL_LIMITER is set. Admin MCP at /mcp/admin: off.");
+			expect(result.detail).toBe("30 tool calls per 10 seconds per client and user. Admin MCP at /mcp/admin: off.");
+			const config = CONFIG.replace("simple: { limit: 30, period: 10 }", "simple: LIMIT");
+			expect(checkRateLimit({ config, limits: undefined, index: undefined }).detail).toBe("TOOL_CALL_LIMITER is set. Admin MCP at /mcp/admin: on.");
+		});
+
+		it("fails when cloudflare.config.ts and src/limits.ts disagree", () => {
+			const result = checkRateLimit({ config: CONFIG, limits: limits.replace("limit: 30", "limit: 60"), index: undefined });
+			expect(result.status).toBe("FAIL");
+			expect(result.detail).toContain("applies 30 per 10 seconds, but src/limits.ts says 60 per 10 seconds");
 		});
 
 		it("fails without the binding", () => {
@@ -735,7 +768,7 @@ if (import.meta.vitest) {
 			".gitignore": ".dev.vars\n.secrets.*\n",
 			".dev.vars": `GITHUB_CLIENT_SECRET=${fake("ghp_", "d".repeat(36))}`,
 			"src/index.ts": "createPersonalMcp({ tools });",
-			"src/limits.ts": "export const TOOL_CALL_LIMIT = { limit: 60, period: 60 } as const;",
+			"src/limits.ts": "export const TOOL_CALL_LIMIT = { limit: 30, period: 10 } as const;",
 			"src/tools/notes.ts": 'export const notes = defineTool({\n\tname: "notes",\n\teffect: "read",\n});\n',
 			".cloudflare/output/v1/workers/default/bundle/index.js": "export default {};",
 		};

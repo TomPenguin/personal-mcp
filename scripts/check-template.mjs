@@ -5,8 +5,9 @@
 // type check and tests, builds it for production, checks that the production build contains no
 // local-development code, and runs the pre-deploy `check`.
 // Run `pnpm build` first. Pass --keep to keep the generated project.
+// It also starts `dev:local`, `dev` and `preview` at https://localhost:8788 and checks their answers.
 // The workflow is also checked with actionlint when it is on PATH or the ACTIONLINT variable points to it.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -150,6 +151,104 @@ function runPreDeployCheck(project) {
 	}
 }
 
+const LOCAL_URL = "https://localhost:8788";
+
+/**
+ * Sends `tools/list` to an MCP endpoint of the running server, accepting its self-signed certificate.
+ * @param {string} path
+ * @returns {{ status: number, body: string }}
+ */
+function listTools(path) {
+	const output = execFileSync(
+		"curl",
+		[
+			"-sk",
+			"-w",
+			"\n%{http_code}",
+			"-X",
+			"POST",
+			`${LOCAL_URL}${path}`,
+			"-H",
+			"Content-Type: application/json",
+			"-H",
+			"Accept: application/json, text/event-stream",
+			"-d",
+			JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+		],
+		{ encoding: "utf8" },
+	);
+	const lines = output.trimEnd().split("\n");
+	return { status: Number(lines.at(-1)), body: lines.slice(0, -1).join("\n") };
+}
+
+/**
+ * Waits until the server answers, up to 90 seconds.
+ * @returns {Promise<void>}
+ */
+function waitForServer() {
+	const started = Date.now();
+	return new Promise((resolve, reject) => {
+		const timer = setInterval(() => {
+			const result = spawnSync("curl", ["-sk", "-o", "/dev/null", `${LOCAL_URL}/.well-known/oauth-authorization-server`]);
+			if (result.status !== 0 && Date.now() - started <= 90_000) return;
+			clearInterval(timer);
+			if (result.status === 0) resolve();
+			else reject(new Error(`No server at ${LOCAL_URL}`));
+		}, 1000);
+	});
+}
+
+/**
+ * Starts `npm run <script>`, runs `check` against it and stops it.
+ * @param {string} project
+ * @param {string} script
+ * @param {() => void} check
+ */
+async function withServer(project, script, check) {
+	console.log(`$ npm run ${script} (checking ${LOCAL_URL})`);
+	const server = spawn("npm", ["run", script], { cwd: project, detached: true, stdio: "ignore" });
+	try {
+		await waitForServer();
+		check();
+	} finally {
+		if (server.pid !== undefined) process.kill(-server.pid, "SIGTERM");
+		await new Promise((resolve) => setTimeout(resolve, 2000));
+	}
+}
+
+/**
+ * Checks the three ways to run the project locally: without sign-in, with sign-in, and the production build.
+ * @param {string} project
+ */
+async function checkLocalServers(project) {
+	mkdirSync(path.join(project, ".certs"), { recursive: true });
+	run("openssl", [
+		"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=localhost",
+		"-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+		"-keyout", path.join(project, ".certs/localhost-key.pem"),
+		"-out", path.join(project, ".certs/localhost.pem"),
+	]);
+	writeFileSync(
+		path.join(project, ".dev.vars"),
+		["ALLOWED_GITHUB_USERS=octocat", "GITHUB_CLIENT_ID=test-client-id", "GITHUB_CLIENT_SECRET=test-client-secret", "COOKIE_ENCRYPTION_KEY=test-cookie-encryption-key-0123456789abcdef", ""].join("\n"),
+	);
+	await withServer(project, "dev:local", () => {
+		const tools = listTools("/mcp");
+		if (tools.status !== 200 || !tools.body.includes("whoami")) throw new Error(`dev:local did not list the tools: ${tools.status} ${tools.body}`);
+		const admin = listTools("/mcp/admin");
+		if (admin.status !== 200 || !admin.body.includes("revoke_client")) throw new Error(`dev:local did not list the admin tools: ${admin.status}`);
+	});
+	await withServer(project, "dev", () => {
+		const response = listTools("/mcp");
+		if (response.status !== 401) throw new Error(`dev answered ${response.status} without sign-in instead of 401`);
+	});
+	await withServer(project, "preview", () => {
+		const response = listTools("/mcp");
+		if (response.status !== 401) throw new Error(`preview answered ${response.status} without sign-in instead of 401`);
+	});
+	console.log("dev:local serves the tools without sign-in; dev and preview require sign-in.");
+}
+
 try {
 	run("pnpm", ["--filter", "personal-mcp", "pack", "--pack-destination", work], { cwd: root });
 	const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
@@ -196,7 +295,8 @@ try {
 	}
 	console.log("The production build contains no local-development code.");
 	runPreDeployCheck(project);
-	console.log("Generated project passed the GitHub files check, add-tool, its type check, its tests, the production build check and the pre-deploy check.");
+	await checkLocalServers(project);
+	console.log("Generated project passed the GitHub files check, add-tool, its type check, its tests, the production build check, the pre-deploy check and the local servers.");
 } finally {
 	if (shouldKeep) console.log(`Kept ${work}`);
 	else rmSync(work, { recursive: true, force: true });
