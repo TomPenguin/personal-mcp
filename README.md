@@ -2,8 +2,6 @@
 
 Put your own MCP server on Cloudflare Workers, reachable only by the GitHub accounts you choose.
 
-[日本語](README.ja.md)
-
 `personal-mcp` provides the parts every personal MCP server needs:
 
 - **GitHub sign-in** through your own GitHub OAuth app
