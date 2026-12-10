@@ -15,6 +15,10 @@ updates:
     versioning-strategy: increase
     commit-message:
       prefix: deps
+    ignore:
+      # tools/eslint-config keeps TypeScript 6 until typescript-eslint supports a newer major version.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       # Packages that must move together: the MCP handler, the MCP SDK it pins,
       # the OAuth provider, the Cloudflare CLI and Vite plugin, and the test integration.
