@@ -1,14 +1,16 @@
 {
   "compilerOptions": {
-    "target": "es2022",
-    "lib": ["es2022"],
-    "module": "es2022",
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "preserve",
     "moduleResolution": "bundler",
-    "types": ["./worker-configuration.d.ts", "@cloudflare/vitest-plugin/types"],
+    "types": ["@cloudflare/vitest-plugin/types"],
     "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
     "isolatedModules": true,
-    "skipLibCheck": true,
-    "noEmit": true
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
   },
-  "include": ["src", "test", "worker-configuration.d.ts"]
+  "include": ["src", "test", "cloudflare.config.ts", "vite.config.ts", "vitest.config.ts", ".cloudflare/types"]
 }

@@ -1,8 +1,10 @@
-import { createPersonalMcp, whoami } from "personal-mcp";
+import { createPersonalMcp } from "personal-mcp";
+import { TOOL_CALL_LIMIT } from "./limits.js";
+import { tools } from "./tools/index.js";
 
-// Only the GitHub accounts listed in the ALLOWED_GITHUB_USERS secret can connect.
+// The deployed server. Only the GitHub accounts in the ALLOWED_GITHUB_USERS secret can connect.
 export default createPersonalMcp({
 	name: "{{WORKER_NAME}}",
-	// Add your own tools here. See README.md.
-	tools: [whoami],
+	tools,
+	rateLimit: TOOL_CALL_LIMIT,
 });

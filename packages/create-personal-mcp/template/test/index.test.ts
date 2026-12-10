@@ -1,10 +1,13 @@
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 
-const ORIGIN = "http://localhost:8788";
+const ORIGIN = "https://localhost:8788";
 
 function send(path: string, init?: RequestInit): Promise<Response> {
-	return exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }));
+	const server = exports.default;
+	return server
+		? server.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }))
+		: Promise.reject(new Error("src/index.ts has no default export"));
 }
 
 describe("server", () => {

@@ -17,15 +17,32 @@ updates:
       prefix: deps
     groups:
       # Packages that must move together: the MCP handler, the MCP SDK it pins,
-      # the OAuth provider, and the Workers runtime, types and test integration.
+      # the OAuth provider, the Cloudflare CLI and Vite plugin, and the test integration.
       cloudflare-mcp:
         patterns:
           - agents
           - "@cloudflare/*"
           - "@modelcontextprotocol/*"
-          - wrangler
+          - cf
+          - vite
           - vitest
+          - "@vitest/*"
           - zod
+        update-types: [minor, patch]
+      lint:
+        patterns:
+          - eslint
+          - "@eslint/*"
+          - "eslint-*"
+          - "@eslint-community/*"
+          - typescript-eslint
+        update-types: [minor, patch]
+      build:
+        patterns:
+          - tsdown
+          - publint
+          - "@arethetypeswrong/*"
+          - typescript
         update-types: [minor, patch]
       other:
         patterns:

@@ -1,5 +1,6 @@
 packages:
   - "packages/*"
+  - "tools/*"
 minimumReleaseAgeExclude:
   - "@cloudflare/workers-oauth-provider@1.4.2"
   - "@cloudflare/workers-types@5.20261208.1"

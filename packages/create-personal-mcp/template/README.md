@@ -9,56 +9,132 @@ Only the GitHub accounts listed in `ALLOWED_GITHUB_USERS` can connect.
 Case and spaces do not matter. The server does not start while it is empty.
 
 - Local development: the line in `.dev.vars`
-- Production: `npx wrangler secret put ALLOWED_GITHUB_USERS`. A change takes effect at once, also for existing tokens.
+- Production: `npx cf workers secrets update ALLOWED_GITHUB_USERS --worker {{WORKER_NAME}}`. A change takes effect at once, also for existing tokens.
 
 ## Develop locally
 
-Fill in a GitHub OAuth app for `http://localhost:8788/callback` and a cookie key in `.dev.vars`, then:
+The local server runs at `https://localhost:8788`. Create a trusted certificate once with [mkcert](https://github.com/FiloSottile/mkcert):
 
 ```sh
-npm run dev
+mkcert -install
+mkdir -p .certs && mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost 127.0.0.1 ::1
 ```
 
-Connect an MCP client to `http://localhost:8788/mcp`.
+| Command | What it is for |
+| --- | --- |
+| `npm run dev:local` | Quick tries of your tools, without signing in |
+| `npm run dev` | The development server with GitHub sign-in |
+| `npm run preview` | The exact production build with GitHub sign-in. Run it before you deploy. |
 
-Run the tests with `npm test`. They start the server in the Workers runtime.
+`npm run dev` and `npm run preview` need a GitHub OAuth app for `https://localhost:8788/callback` and a cookie key in `.dev.vars`.
+
+Connect an MCP client to `https://localhost:8788/mcp`. For the MCP Inspector:
+
+```sh
+NODE_EXTRA_CA_CERTS="$(mkcert -CAROOT)/rootCA.pem" npx @modelcontextprotocol/inspector
+```
+
+`npm run dev:local` is for your machine only. `npm run preview` and `npm run deploy` always use the server with sign-in.
+
+Run the tests with `npm test` and the type check with `npm run typecheck`.
 
 ## Add a tool
 
-```ts
-import { createPersonalMcp, defineTool, whoami } from "personal-mcp";
-import { z } from "zod";
+```sh
+npm run add-tool -- search_notes read
+```
 
-const forecast = defineTool({
-	name: "forecast",
-	description: "Returns the weather forecast for a city.",
-	input: z.object({ city: z.string() }),
-	run: async ({ city }, { env }) => {
-		const response = await fetch(`https://api.example.com/forecast?city=${encodeURIComponent(city)}`, {
-			headers: { Authorization: `Bearer ${env.WEATHER_API_KEY}` },
-		});
-		return await response.json();
+This creates `src/tools/search_notes.ts` with a test and adds it to `src/tools/index.ts`.
+
+Every tool declares its `effect`: `read`, `write` or `destructive` (cannot be undone, such as deleting or sending). MCP clients see it and ask you before a tool changes or deletes something. Set it to what the tool really does. To make sure a tool can only read, give it an API key that can only read. AI coding agents can follow `AGENTS.md`.
+
+Store API keys as secrets, never in code. Declare them in `cloudflare.config.ts` with `bindings.secret()`, put local values in `.dev.vars`, and read them from `env` in the tool.
+
+## Connect another service with OAuth
+
+Add routes for the other service's OAuth flow:
+
+```ts
+import { createPersonalMcp, defineRoute, defineTool } from "personal-mcp";
+
+const connectNotion = defineTool({
+	name: "connect_notion",
+	description: "Returns a link that connects your Notion account.",
+	effect: "read",
+	run: (_input, { link }) => link("/oauth/notion/start"),
+});
+
+const notionStart = defineRoute({
+	method: "GET",
+	path: "/oauth/notion/start",
+	handler: async ({ user, sign, env }) => {
+		const state = await sign(user!.login);
+		const query = new URLSearchParams({ client_id: env.NOTION_CLIENT_ID, response_type: "code", state });
+		return Response.redirect(`https://api.notion.com/v1/oauth/authorize?${query}`, 302);
+	},
+});
+
+const notionCallback = defineRoute({
+	method: "GET",
+	path: "/oauth/notion/callback",
+	signedIn: false,
+	handler: async ({ request, verify }) => {
+		const login = await verify(new URL(request.url).searchParams.get("state") ?? "");
+		if (!login) return new Response("Invalid state", { status: 400 });
+		// Exchange the code for a token and store it for `login`, for example in KV.
+		return new Response("Notion is connected. You can close this tab.");
 	},
 });
 
 export default createPersonalMcp({
 	name: "{{WORKER_NAME}}",
-	tools: [whoami, forecast],
+	tools: [connectNotion],
+	routes: [notionStart, notionCallback],
 });
 ```
 
-Store API keys as secrets, never in code: `npx wrangler secret put WEATHER_API_KEY` (and in `.dev.vars` for local development). Run `npm run cf-typegen` to add them to the `Env` type.
+Register both redirect URIs with the other service: `https://localhost:8788/oauth/notion/callback` and `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/oauth/notion/callback`.
+
+## Manage connections
+
+The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `https://localhost:8788/mcp/admin`). Add it to your MCP client as a separate connector. It uses the same GitHub sign-in and allowlist as `/mcp`, and your own tools are not listed there.
+
+| Tool | Effect | What it does |
+| --- | --- | --- |
+| `list_clients` | read | Connected MCP clients and who approved them |
+| `recent_tool_calls` | read | Recent tool calls, filtered by tool, effect, outcome, client or period |
+| `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
+| `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Clients ask before running it. A client cannot revoke itself. |
+
+Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default (`src/limits.ts`). A client over the limit gets an error result.
+
+In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connection of that account stops at once. Set `adminMcp: false` in `createPersonalMcp` to turn the admin endpoint off.
+
+## Check before you deploy
+
+```sh
+npm run check
+```
+
+It prints one line per item: `PASS`, `FAIL` with a fix, or `UNKNOWN` when it could not check the item. It checks that the production secrets are set, that the production build has no local-development code, that no secrets are in your files, that every tool declares its effect, the rate limit, the type check, the tests and the redirect URLs. It never deploys and never changes anything on Cloudflare. It fails when an item fails.
 
 ## Deploy
 
+Deploy yourself, after reading the result of `npm run check`. Use a separate GitHub OAuth app for production, with the callback URL `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/callback`.
+
 ```sh
-npx wrangler secret put ALLOWED_GITHUB_USERS
-npx wrangler secret put GITHUB_CLIENT_ID
-npx wrangler secret put GITHUB_CLIENT_SECRET
-npx wrangler secret put COOKIE_ENCRYPTION_KEY
-npm run deploy
+npx cf auth login
+# Write ALLOWED_GITHUB_USERS, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and COOKIE_ENCRYPTION_KEY
+# to .secrets.production (git ignores it), then:
+npx cf deploy --secrets-file .secrets.production
+rm .secrets.production
 ```
 
-Use a separate GitHub OAuth app for production, with the callback URL `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/callback`.
+## Keep your project on GitHub
+
+Keep this project in your own private repository, with `package-lock.json` committed. Keep your tools only there. Do not fork the personal-mcp repository: your project uses `personal-mcp` from npm.
+
+- `.github/workflows/ci.yml` runs the type check, the tests, the build and `npm run check` on every pull request and push to `main`. It never deploys.
+- `.github/dependabot.yml` opens update pull requests every week. `personal-mcp` and the Cloudflare and MCP packages arrive together; major versions arrive one by one. Merge an update when CI passes.
 
 More: https://github.com/TomPenguin/personal-mcp#readme
