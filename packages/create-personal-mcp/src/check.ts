@@ -40,6 +40,7 @@ export const CHECK_TITLES = {
 	build: "Production build",
 	secretsInFiles: "Secrets in files",
 	ignoredFiles: "Ignored files",
+	localSecrets: "Local secrets",
 	effects: "Tool effects",
 	rateLimit: "Rate limit",
 	typecheck: "Type check",
@@ -56,8 +57,14 @@ export const BUILD_OUTPUT_DIR = ".cloudflare/output";
 /** Directories that hold dependencies, build output, certificates or version control data instead of project files. */
 const SKIPPED_DIRECTORIES = new Set(["node_modules", ".git", ".cloudflare", ".wrangler", "dist", ".certs", "coverage"]);
 
-/** Files git ignores because they hold real secret values. */
-const LOCAL_SECRET_FILES = [".dev.vars", ".secrets.production"];
+/** Files git ignores because they hold real secret values or Cloudflare credentials. */
+const LOCAL_SECRET_FILES = [".env", ".env.local", ".secrets.production"];
+
+/** The file for local values of secrets. */
+const LOCAL_ENV = ".env.local";
+
+/** Returns true for `.dev.vars` and `.dev.vars.<mode>`. While one exists, local development reads it and ignores the `.env` files. */
+const isDevVarsFile = (name: string): boolean => name === ".dev.vars" || (name.startsWith(".dev.vars.") && name !== ".dev.vars.example");
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const MAX_SCANNED_SIZE = 1_000_000;
@@ -86,10 +93,11 @@ export function withoutComments(source: string): string {
 /** Returns true when `directory` (relative to the project) holds no project files to scan. */
 export const isSkippedDirectory = (directory: string): boolean => SKIPPED_DIRECTORIES.has(directory.split("/").at(-1) ?? "");
 
-/** Returns true when the file belongs to the project and is scanned for secrets: not `.dev.vars` or a secrets file. */
+/** Returns true when the file belongs to the project and is scanned for secrets: not a `.env` file other than `.env.example`, not `.dev.vars` and not a secrets file. */
 export function isScannedFile(file: string): boolean {
 	const name = file.split("/").at(-1) ?? "";
-	return name === ".dev.vars.example" || !(name === ".dev.vars" || name.startsWith(".dev.vars.") || name.startsWith(".secrets."));
+	const isEnvFile = name === ".env" || name.startsWith(".env.");
+	return name === ".env.example" || !(isEnvFile || isDevVarsFile(name) || name.startsWith(".secrets."));
 }
 
 /** Returns true for TypeScript source files under `src/` that are not tests. */
@@ -220,7 +228,7 @@ export function checkSecretsInFiles(files: readonly ProjectFile[]): CheckResult 
 		? fail(
 				title,
 				`Looks like a secret: ${listSome(found)}.`,
-				"Move the value to .dev.vars and `cf workers secrets update`, read it from env, and revoke it if it was ever committed.",
+				"Move the value to .env.local and `cf workers secrets update`, read it from env, and revoke it if it was ever committed.",
 			)
 		: pass(title, `Scanned ${files.length} files. No tokens, API keys or private keys.`);
 }
@@ -250,8 +258,21 @@ export function checkIgnoredFiles(gitignore: string | undefined): CheckResult {
 	const title = CHECK_TITLES.ignoredFiles;
 	const notIgnored = LOCAL_SECRET_FILES.filter((file) => gitignore === undefined || !isIgnored(gitignore, file));
 	return notIgnored.length > 0
-		? fail(title, `Not ignored by .gitignore: ${notIgnored.join(", ")}.`, "Add `.dev.vars` and `.secrets.*` to .gitignore.")
-		: pass(title, `.gitignore ignores ${LOCAL_SECRET_FILES.join(" and ")}.`);
+		? fail(title, `Not ignored by .gitignore: ${notIgnored.join(", ")}.`, "Add `.env*`, `!.env.example` and `.secrets.*` to .gitignore.")
+		: pass(title, `.gitignore ignores ${LOCAL_SECRET_FILES.join(", ")}.`);
+}
+
+/** Checks that local values of secrets are in `.env.local`, not in a `.dev.vars` file that hides it. Takes the project file paths. */
+export function checkLocalSecrets(files: readonly string[]): CheckResult {
+	const title = CHECK_TITLES.localSecrets;
+	const devVars = files.filter((file) => isDevVarsFile(file));
+	return devVars.length > 0
+		? fail(
+				title,
+				`Found ${devVars.join(", ")}. While it exists, \`cf dev\` and \`npm run preview\` ignore ${LOCAL_ENV}.`,
+				`Move the values to ${LOCAL_ENV}, then delete ${devVars.join(", ")}.`,
+			)
+		: pass(title, `Local values of secrets are read from ${LOCAL_ENV}.`);
 }
 
 /** A tool found in the source: its name and its declared effect, when there is one. */
@@ -441,6 +462,7 @@ function checkSteps(options: CheckOptions, config: string): readonly (() => Prom
 			return checkSecretsInFiles(all.filter((file) => isScannedFile(file.path)));
 		},
 		async () => checkIgnoredFiles(await files.readFile(join(cwd, ".gitignore"))),
+		async () => checkLocalSecrets(await files.listFiles(cwd, isSkippedDirectory)),
 		async () => checkToolEffects(await sources()),
 		async () =>
 			checkRateLimit({
@@ -623,23 +645,26 @@ if (import.meta.vitest) {
 		it("skips dependencies, build output, certificates and local secret files", () => {
 			expect(["node_modules", "a/node_modules", ".cloudflare", ".certs", "dist", ".git"].every((directory) => isSkippedDirectory(directory))).toBe(true);
 			expect(isSkippedDirectory("src")).toBe(false);
-			expect([".dev.vars", ".dev.vars.production", ".secrets.production"].some((name) => isScannedFile(name))).toBe(false);
-			expect([".dev.vars.example", "src/index.ts", "README.md"].every((name) => isScannedFile(name))).toBe(true);
+			expect([".env", ".env.local", ".env.production.local", ".dev.vars", ".dev.vars.production", ".secrets.production"].some((name) => isScannedFile(name))).toBe(false);
+			expect([".env.example", "src/index.ts", "README.md", ".envrc.md"].every((name) => isScannedFile(name))).toBe(true);
 			expect(["src/index.ts", "src/tools/a.ts"].every((name) => isSourceFile(name))).toBe(true);
 			expect(["src/tools/a.test.ts", "test/index.test.ts", "src/env.d.ts", "README.md"].some((name) => isSourceFile(name))).toBe(false);
 		});
 	});
 
 	describe("checkIgnoredFiles", () => {
-		it("passes when .dev.vars and secrets files are ignored", () => {
-			expect(checkIgnoredFiles("node_modules/\n.secrets.*\n.dev.vars\n").status).toBe("PASS");
-			expect(checkIgnoredFiles("/.dev.vars*\n/.secrets.production\n").status).toBe("PASS");
+		it("passes when .env files and secrets files are ignored", () => {
+			expect(checkIgnoredFiles("node_modules/\n.secrets.*\n.env*\n!.env.example\n")).toMatchObject({
+				status: "PASS",
+				detail: ".gitignore ignores .env, .env.local, .secrets.production.",
+			});
+			expect(checkIgnoredFiles("/.env\n/.env.local\n/.secrets.production\n").status).toBe("PASS");
 		});
 
 		it("fails when one is not ignored, un-ignored again, or there is no .gitignore", () => {
-			expect(checkIgnoredFiles(".secrets.*\n")).toMatchObject({ status: "FAIL", detail: "Not ignored by .gitignore: .dev.vars." });
-			expect(checkIgnoredFiles(".dev.vars\n.secrets.*\n!.dev.vars\n").status).toBe("FAIL");
-			expect(checkIgnoredFiles(".dev.vars/\n# .secrets.*\n").detail).toBe("Not ignored by .gitignore: .dev.vars, .secrets.production.");
+			expect(checkIgnoredFiles(".secrets.*\n.env\n")).toMatchObject({ status: "FAIL", detail: "Not ignored by .gitignore: .env.local." });
+			expect(checkIgnoredFiles(".env*\n.secrets.*\n!.env.local\n").status).toBe("FAIL");
+			expect(checkIgnoredFiles(".dev.vars*\n.env*/\n# .secrets.*\n").detail).toBe("Not ignored by .gitignore: .env, .env.local, .secrets.production.");
 			expect(checkIgnoredFiles(undefined).status).toBe("FAIL");
 		});
 
@@ -649,6 +674,23 @@ if (import.meta.vitest) {
 			expect(isGlobMatch("*", "a/b")).toBe(false);
 			expect(isGlobMatch(".dev.vars", ".dev.vars.example")).toBe(false);
 			expect(isGlobMatch("a?", "a")).toBe(false);
+		});
+	});
+
+	describe("checkLocalSecrets", () => {
+		it("passes without a .dev.vars file", () => {
+			expect(checkLocalSecrets([".env.example", ".env.local", "src/index.ts"]).status).toBe("PASS");
+			expect(checkLocalSecrets(["src/.dev.vars.md", ".dev.vars.example"]).status).toBe("PASS");
+		});
+
+		it("fails while .dev.vars or .dev.vars.<mode> exists, without showing values", () => {
+			expect(checkLocalSecrets([".dev.vars", ".env.local"])).toEqual({
+				title: "Local secrets",
+				status: "FAIL",
+				detail: "Found .dev.vars. While it exists, `cf dev` and `npm run preview` ignore .env.local.",
+				fix: "Move the values to .env.local, then delete .dev.vars.",
+			});
+			expect(checkLocalSecrets([".dev.vars.production"]).detail).toMatch(/^Found \.dev\.vars\.production\./);
 		});
 	});
 
@@ -765,8 +807,8 @@ if (import.meta.vitest) {
 	describe("runChecks", () => {
 		const PROJECT: Readonly<Record<string, string>> = {
 			"cloudflare.config.ts": CONFIG,
-			".gitignore": ".dev.vars\n.secrets.*\n",
-			".dev.vars": `GITHUB_CLIENT_SECRET=${fake("ghp_", "d".repeat(36))}`,
+			".gitignore": ".env*\n!.env.example\n.secrets.*\n",
+			".env.local": `GITHUB_CLIENT_SECRET=${fake("ghp_", "d".repeat(36))}`,
 			"src/index.ts": "createPersonalMcp({ tools });",
 			"src/limits.ts": "export const TOOL_CALL_LIMIT = { limit: 30, period: 10 } as const;",
 			"src/tools/notes.ts": 'export const notes = defineTool({\n\tname: "notes",\n\teffect: "read",\n});\n',
@@ -810,6 +852,7 @@ if (import.meta.vitest) {
 				"PASS Production build",
 				"PASS Secrets in files",
 				"PASS Ignored files",
+				"PASS Local secrets",
 				"PASS Tool effects",
 				"PASS Rate limit",
 				"PASS Type check",

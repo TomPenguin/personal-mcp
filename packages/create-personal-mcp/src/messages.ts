@@ -55,7 +55,7 @@ Next steps (nothing has been deployed)
    Connect an MCP client to https://localhost:8788/mcp
 
 4. Check the production build locally, with GitHub sign-in
-   Fill in .dev.vars: the local OAuth app, and a key from: openssl rand -hex 32
+   Fill in .env.local: the local OAuth app, and a key from: openssl rand -hex 32
    (ALLOWED_GITHUB_USERS is already set to the usernames you entered.)
    ${run(pm, "preview")}       # the exact build that is deployed
    (${run(pm, "dev")} runs the development server with sign-in.)
@@ -89,7 +89,7 @@ Before you use it in production
 [ ] Cloudflare API tokens you create have only the permissions they need.
 [ ] Production uses its own GitHub OAuth app, with the https callback URL above.
 [ ] COOKIE_ENCRYPTION_KEY in production is a new random value, set as a secret.
-[ ] .dev.vars, .secrets.production and .certs are not committed. API keys for your tools are secrets, not code.
+[ ] .env.local, .secrets.production and .certs are not committed. API keys for your tools are secrets, not code.
 [ ] Only src/index.ts is deployed. Never deploy with --mode local-dev.
 [ ] Every tool is safe for anyone in ALLOWED_GITHUB_USERS to run. Treat tool input from the model as untrusted.
 [ ] On the approval page, approve only connections you started yourself.
@@ -144,7 +144,7 @@ if (import.meta.vitest) {
 				"Cloudflare API tokens",
 				"own GitHub OAuth app",
 				"COOKIE_ENCRYPTION_KEY",
-				".dev.vars, .secrets.production and .certs are not committed",
+				".env.local, .secrets.production and .certs are not committed",
 				"--mode local-dev",
 				"untrusted",
 				"approval page",

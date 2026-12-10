@@ -22,7 +22,7 @@ You write the tools.
 npm create personal-mcp@latest
 ```
 
-It asks for a project name and the GitHub usernames allowed to connect, writes the usernames to `.dev.vars` for local development, then prints the commands for local development and deployment, and a checklist for production. It does not deploy anything.
+It asks for a project name and the GitHub usernames allowed to connect, writes the usernames to `.env.local` for local development, then prints the commands for local development and deployment, and a checklist for production. It does not deploy anything.
 
 Projects use the Cloudflare CLI [`cf`](https://developers.cloudflare.com/workers/) and its Vite plugin: `cf dev`, `cf build` and `cf deploy`, with the Worker declared in `cloudflare.config.ts`.
 
@@ -55,7 +55,7 @@ export default createPersonalMcp({
 `ALLOWED_GITHUB_USERS` lists the GitHub usernames allowed to connect, separated by commas. Spaces and case do not matter.
 
 ```sh
-# .dev.vars, for local development
+# .env.local, for local development
 ALLOWED_GITHUB_USERS=octocat, monalisa
 ```
 
@@ -95,7 +95,7 @@ Declare them in `cloudflare.config.ts` with `bindings.secret()`, read them from 
 npx cf workers secrets update WEATHER_API_KEY --worker my-mcp
 ```
 
-For local development, put the same name in `.dev.vars`.
+For local development, put the same name in `.env.local`. Keep local values only there: while a `.dev.vars` file exists, `cf dev` reads it instead and ignores `.env.local`.
 
 ### Other services with OAuth
 
@@ -184,7 +184,7 @@ Keep the generated project in your own private GitHub repository and write your 
 
 - **CI**: `.github/workflows/ci.yml` runs the type check, the tests, the production build and `npm run check` on every pull request and push to `main`. It never deploys.
 - **Updates**: `.github/dependabot.yml` opens update pull requests every week. `personal-mcp` and the Cloudflare and MCP packages arrive together, major versions one by one. Merge them when CI passes.
-- **Before deploying**: `npm run check` prints `PASS`, `FAIL` with a fix, or `UNKNOWN` for each item: production secrets, no local-development code in the production build, no secrets in files, tool effects, rate limit, type check, tests and redirect URLs. It exits with 1 when an item fails, and never deploys. Then deploy yourself with `npx cf deploy`.
+- **Before deploying**: `npm run check` prints `PASS`, `FAIL` with a fix, or `UNKNOWN` for each item: production secrets, no local-development code in the production build, no secrets in files, secret files ignored by git, local secrets in `.env.local`, tool effects, rate limit, type check, tests and redirect URLs. It exits with 1 when an item fails, and never deploys. Then deploy yourself with `npx cf deploy`.
 
 ## Build tools with an AI coding agent
 
@@ -250,7 +250,7 @@ Approvals are remembered in the browser for 30 days per client.
 - Cloudflare API tokens you create have only the permissions they need.
 - Production uses its own GitHub OAuth app with an `https` callback URL.
 - `COOKIE_ENCRYPTION_KEY` in production is a new random value, set as a secret.
-- `.dev.vars`, secrets files and `.certs` are not committed. API keys for tools are secrets, not code.
+- `.env.local`, secrets files and `.certs` are not committed. API keys for tools are secrets, not code.
 - Every tool's `effect` matches what it does, and every tool is safe for anyone in `ALLOWED_GITHUB_USERS` to run. Treat tool input from the model as untrusted.
 - Only `src/index.ts` is deployed.
 - To cut off an account, remove it with `cf workers secrets update ALLOWED_GITHUB_USERS`. Its tokens stop working at once.

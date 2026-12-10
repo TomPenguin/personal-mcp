@@ -43,7 +43,8 @@ export interface ProjectFileSystem {
 
 const VERSION_PLACEHOLDER = /\{\{VERSION:([^}]+)\}\}/g;
 const FILLED_FILES = new Set(["package.json", "cloudflare.config.ts", "README.md", "AGENTS.md", "src/index.ts", "src/dev.ts"]);
-const DEV_VARS_EXAMPLE = ".dev.vars.example";
+const LOCAL_ENV_EXAMPLE = ".env.example";
+const LOCAL_ENV = ".env.local";
 const SECRET_FILE_MODE = 0o600;
 
 /** Replaces `{{VERSION:<package>}}` with the range from `versions`. Fails when one is missing. */
@@ -59,11 +60,11 @@ export function fillVersions(content: string, versions: Readonly<Record<string, 
 		: ok(content.replaceAll(VERSION_PLACEHOLDER, (_match, name: string) => known.get(name) ?? ""));
 }
 
-/** Fills `ALLOWED_GITHUB_USERS` in the content of `.dev.vars.example`. */
-export function devVars(example: string, allowlist: readonly string[]): string {
+/** Fills `ALLOWED_GITHUB_USERS` in the content of `.env.example`. */
+export function localEnv(example: string, allowlist: readonly string[]): string {
 	return example
 		.split("\n")
-		.filter((line) => !line.startsWith("# Copy to .dev.vars"))
+		.filter((line) => !line.startsWith("# Copy to .env.local"))
 		.map((line) => (line.startsWith("ALLOWED_GITHUB_USERS=") ? `ALLOWED_GITHUB_USERS=${allowlist.join(",")}` : line))
 		.join("\n");
 }
@@ -85,7 +86,7 @@ const renderFile = (file: ProjectFile, options: ProjectOptions): Result<ProjectF
 	return content.ok ? ok({ ...renamed, content: content.value }) : content;
 };
 
-/** Turns the template files into the files of a new project, including its local `.dev.vars`. */
+/** Turns the template files into the files of a new project, including its local `.env.local`. */
 export function renderProject(template: readonly ProjectFile[], options: ProjectOptions): Result<readonly ProjectFile[]> {
 	const rendered = template.map((file) => renderFile(file, options));
 	const failed = rendered.find((file) => !file.ok);
@@ -93,11 +94,11 @@ export function renderProject(template: readonly ProjectFile[], options: Project
 		return failed;
 	}
 	const files = rendered.flatMap((file) => (file.ok ? [file.value] : []));
-	const example = files.find((file) => file.path === DEV_VARS_EXAMPLE);
-	const localVars = example
-		? [{ path: ".dev.vars", content: devVars(example.content, options.allowlist), mode: SECRET_FILE_MODE }]
+	const example = files.find((file) => file.path === LOCAL_ENV_EXAMPLE);
+	const localValues = example
+		? [{ path: LOCAL_ENV, content: localEnv(example.content, options.allowlist), mode: SECRET_FILE_MODE }]
 		: [];
-	return ok([...files, ...localVars].toSorted(byPath));
+	return ok([...files, ...localValues].toSorted(byPath));
 }
 
 const byPath = (a: ProjectFile, b: ProjectFile): number => (a.path < b.path ? -1 : 1);
@@ -204,10 +205,10 @@ if (import.meta.vitest) {
 		});
 	});
 
-	describe("devVars", () => {
+	describe("localEnv", () => {
 		it("fills ALLOWED_GITHUB_USERS and keeps the other lines", () => {
-			const example = "# Copy to .dev.vars for local development.\n# note\nALLOWED_GITHUB_USERS=\nGITHUB_CLIENT_ID=\n";
-			expect(devVars(example, ["octocat", "monalisa"])).toBe("# note\nALLOWED_GITHUB_USERS=octocat,monalisa\nGITHUB_CLIENT_ID=\n");
+			const example = "# Copy to .env.local for local development.\n# note\nALLOWED_GITHUB_USERS=\nGITHUB_CLIENT_ID=\n";
+			expect(localEnv(example, ["octocat", "monalisa"])).toBe("# note\nALLOWED_GITHUB_USERS=octocat,monalisa\nGITHUB_CLIENT_ID=\n");
 		});
 	});
 
@@ -215,8 +216,8 @@ if (import.meta.vitest) {
 		it("writes the expected files", async () => {
 			const files = await render();
 			expect(files.map((file) => file.path)).toEqual([
-				".dev.vars",
-				".dev.vars.example",
+				".env.example",
+				".env.local",
 				".github/dependabot.yml",
 				".github/workflows/ci.yml",
 				".gitignore",
@@ -307,17 +308,18 @@ if (import.meta.vitest) {
 			expect(dependabot).not.toMatch(/automerge/i);
 		});
 
-		it("writes the allowlist to .dev.vars, which git ignores", async () => {
+		it("writes the allowlist to .env.local, which git ignores", async () => {
 			const files = await render();
-			const vars = files.find((file) => file.path === ".dev.vars");
-			expect(vars?.mode).toBe(0o600);
-			expect(vars?.content).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
-			expect(vars?.content).toMatch(/^GITHUB_CLIENT_ID=$/m);
-			expect(vars?.content).toMatch(/^GITHUB_CLIENT_SECRET=$/m);
-			expect(vars?.content).toMatch(/^COOKIE_ENCRYPTION_KEY=$/m);
-			expect(vars?.content).not.toContain("Copy to .dev.vars");
+			const local = files.find((file) => file.path === ".env.local");
+			expect(local?.mode).toBe(0o600);
+			expect(local?.content).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
+			expect(local?.content).toMatch(/^GITHUB_CLIENT_ID=$/m);
+			expect(local?.content).toMatch(/^GITHUB_CLIENT_SECRET=$/m);
+			expect(local?.content).toMatch(/^COOKIE_ENCRYPTION_KEY=$/m);
+			expect(local?.content).not.toContain("Copy to .env.local");
 			const gitignore = contentOf(files, ".gitignore").split("\n");
-			expect(gitignore).toContain(".dev.vars");
+			expect(gitignore).toContain(".env*");
+			expect(gitignore).toContain(".dev.vars*");
 			expect(gitignore).toContain("node_modules/");
 		});
 
@@ -326,7 +328,7 @@ if (import.meta.vitest) {
 			expect(renderProject(template, { ...options, dependencyVersions: {} }).ok).toBe(false);
 		});
 
-		it("works without a .dev.vars example", () => {
+		it("works without a .env example", () => {
 			expect(renderProject([{ path: "README.md", content: "# {{WORKER_NAME}}" }], options)).toEqual({
 				ok: true,
 				value: [{ path: "README.md", content: "# my-server" }],

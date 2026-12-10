@@ -8,7 +8,7 @@ Only the GitHub accounts listed in `ALLOWED_GITHUB_USERS` can connect.
 `ALLOWED_GITHUB_USERS` holds comma-separated GitHub usernames, for example `octocat,monalisa`.
 Case and spaces do not matter. The server does not start while it is empty.
 
-- Local development: the line in `.dev.vars`
+- Local development: the line in `.env.local`
 - Production: `npx cf workers secrets update ALLOWED_GITHUB_USERS --worker {{WORKER_NAME}}`. A change takes effect at once, also for existing tokens.
 
 ## Develop locally
@@ -26,7 +26,7 @@ mkdir -p .certs && mkcert -cert-file .certs/localhost.pem -key-file .certs/local
 | `npm run dev` | The development server with GitHub sign-in |
 | `npm run preview` | The exact production build with GitHub sign-in. Run it before you deploy. |
 
-`npm run dev` and `npm run preview` need a GitHub OAuth app for `https://localhost:8788/callback` and a cookie key in `.dev.vars`.
+`npm run dev` and `npm run preview` need a GitHub OAuth app for `https://localhost:8788/callback` and a cookie key in `.env.local`. Keep local values only in `.env.local`: while a `.dev.vars` file exists, `cf dev` and `npm run preview` read it instead, and `npm run check` reports it.
 
 Connect an MCP client to `https://localhost:8788/mcp`. For the MCP Inspector:
 
@@ -48,7 +48,7 @@ This creates `src/tools/search_notes.ts` with a test and adds it to `src/tools/i
 
 Every tool declares its `effect`: `read`, `write` or `destructive` (cannot be undone, such as deleting or sending). MCP clients see it and ask you before a tool changes or deletes something. Set it to what the tool really does. To make sure a tool can only read, give it an API key that can only read. AI coding agents can follow `AGENTS.md`.
 
-Store API keys as secrets, never in code. Declare them in `cloudflare.config.ts` with `bindings.secret()`, put local values in `.dev.vars`, and read them from `env` in the tool.
+Store API keys as secrets, never in code. Declare them in `cloudflare.config.ts` with `bindings.secret()`, put local values in `.env.local`, and read them from `env` in the tool.
 
 ## Connect another service with OAuth
 

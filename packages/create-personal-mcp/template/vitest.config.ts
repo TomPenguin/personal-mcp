@@ -6,7 +6,7 @@ export default defineConfig({
 		cloudflareTest({
 			config: true,
 			miniflare: {
-				// Test values only. Real secrets go in .dev.vars and `cf workers secrets update`.
+				// Test values only. Real secrets go in .env.local and `cf workers secrets update`.
 				bindings: {
 					ALLOWED_GITHUB_USERS: "octocat",
 					GITHUB_CLIENT_ID: "test-client-id",

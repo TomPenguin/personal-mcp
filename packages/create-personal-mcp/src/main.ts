@@ -182,8 +182,8 @@ if (import.meta.vitest) {
 	const { describe, expect, it, vi } = import.meta.vitest;
 
 	const TEMPLATE: readonly ProjectFile[] = [
-		{ path: "_gitignore", content: ".dev.vars\n" },
-		{ path: ".dev.vars.example", content: "ALLOWED_GITHUB_USERS=\nGITHUB_CLIENT_ID=\n" },
+		{ path: "_gitignore", content: ".env*\n!.env.example\n" },
+		{ path: ".env.example", content: "ALLOWED_GITHUB_USERS=\nGITHUB_CLIENT_ID=\n" },
 		{ path: "package.json", content: '{ "name": "{{WORKER_NAME}}", "personal-mcp": "^{{PERSONAL_MCP_VERSION}}", "zod": "{{VERSION:zod}}" }' },
 		{ path: "src/index.ts", content: 'name: "{{WORKER_NAME}}"' },
 	];
@@ -257,14 +257,14 @@ if (import.meta.vitest) {
 			expect(text).toMatch(/cd my-server/);
 
 			expect(written.keys().toArray()).toEqual([
-				"/work/my-server/.dev.vars",
-				"/work/my-server/.dev.vars.example",
+				"/work/my-server/.env.example",
+				"/work/my-server/.env.local",
 				"/work/my-server/.gitignore",
 				"/work/my-server/package.json",
 				"/work/my-server/src/index.ts",
 			]);
-			expect(written.get("/work/my-server/.dev.vars")).toEqual({
-				path: ".dev.vars",
+			expect(written.get("/work/my-server/.env.local")).toEqual({
+				path: ".env.local",
 				content: "ALLOWED_GITHUB_USERS=octocat,monalisa\nGITHUB_CLIENT_ID=\n",
 				mode: 0o600,
 			});
@@ -292,7 +292,7 @@ if (import.meta.vitest) {
 
 		it("de-duplicates usernames and accepts spaces as separators", async () => {
 			const { written } = await runWith(["dedupe", "", "octocat octocat  monalisa"]);
-			expect(written.get("/work/dedupe/.dev.vars")?.content).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
+			expect(written.get("/work/dedupe/.env.local")?.content).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
 		});
 
 		it("prints npm commands when started with npm", async () => {
@@ -393,7 +393,7 @@ if (import.meta.vitest) {
 				exec,
 				files: {
 					"/work/cloudflare.config.ts": 'name: "my-mcp",\nTOOL_CALL_LIMITER: bindings.rateLimit({}),\nALLOWED_GITHUB_USERS: bindings.secret(),',
-					"/work/.gitignore": ".dev.vars\n.secrets.*\n",
+					"/work/.gitignore": ".env*\n.secrets.*\n",
 					"/work/.cloudflare/output/v1/index.js": "export default {};",
 				},
 			});
@@ -412,7 +412,7 @@ if (import.meta.vitest) {
 		it("creates a project otherwise", async () => {
 			const { code, written } = await runWith(["", "", "octocat"], { command: main, argv: ["new-server"] });
 			expect(code).toBe(0);
-			expect(written.has("/work/new-server/.dev.vars")).toBe(true);
+			expect(written.has("/work/new-server/.env.local")).toBe(true);
 		});
 	});
 }

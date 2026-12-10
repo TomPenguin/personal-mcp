@@ -7,7 +7,7 @@ export const ALLOWLIST_VARIABLE = "ALLOWED_GITHUB_USERS";
 // not starting or ending with a hyphen. Usernames are case-insensitive.
 const GITHUB_LOGIN = /^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i;
 
-const HOW_TO_SET = `Set it to comma-separated GitHub usernames, for example "octocat,monalisa": \`cf workers secrets update ${ALLOWLIST_VARIABLE}\` in production and a line in .dev.vars for local development.`;
+const HOW_TO_SET = `Set it to comma-separated GitHub usernames, for example "octocat,monalisa": \`cf workers secrets update ${ALLOWLIST_VARIABLE}\` in production and a line in .env.local for local development.`;
 
 const splitEntries = (value: string): readonly string[] =>
 	value
@@ -64,7 +64,7 @@ if (import.meta.vitest) {
 			expect(values.filter((value) => parseAllowlist(value).ok)).toEqual([]);
 			expect(parsed(undefined)).toMatch(/ALLOWED_GITHUB_USERS is not set/);
 			expect(parsed(undefined)).toMatch(/cf workers secrets update ALLOWED_GITHUB_USERS/);
-			expect(parsed(undefined)).toMatch(/\.dev\.vars/);
+			expect(parsed(undefined)).toMatch(/\.env\.local/);
 		});
 
 		it("refuses a value with no username", () => {

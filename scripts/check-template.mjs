@@ -28,6 +28,7 @@ const EXPECTED_CHECK = [
 	"PASS Production build",
 	"PASS Secrets in files",
 	"PASS Ignored files",
+	"PASS Local secrets",
 	"PASS Tool effects",
 	"PASS Rate limit",
 	"PASS Type check",
@@ -229,7 +230,7 @@ async function checkLocalServers(project) {
 		"-out", path.join(project, ".certs/localhost.pem"),
 	]);
 	writeFileSync(
-		path.join(project, ".dev.vars"),
+		path.join(project, ".env.local"),
 		["ALLOWED_GITHUB_USERS=octocat", "GITHUB_CLIENT_ID=test-client-id", "GITHUB_CLIENT_SECRET=test-client-secret", "COOKIE_ENCRYPTION_KEY=test-cookie-encryption-key-0123456789abcdef", ""].join("\n"),
 	);
 	await withServer(project, "dev:local", () => {

@@ -109,7 +109,7 @@ It prints `PASS`, `FAIL` (with a fix) or `UNKNOWN` (could not check) for each it
 
 - Never write API keys, tokens or passwords in code, `cloudflare.config.ts` or tests.
 - Declare each secret in `cloudflare.config.ts` under `env` with `bindings.secret()` and read it from `context.env`.
-- Local values go in `.dev.vars`. Production values are set by the user with `npx cf workers secrets update <NAME> --worker <worker name>`.
+- Local values go in `.env.local`, which git ignores. Production values are set by the user with `npx cf workers secrets update <NAME> --worker <worker name>`.
 
 ## Other services with OAuth
 
