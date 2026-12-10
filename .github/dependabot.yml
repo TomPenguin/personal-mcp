@@ -1,0 +1,47 @@
+# Weekly dependency updates. Nothing is merged automatically: CI must pass and a person merges.
+# Versions written into generated projects come from the devDependencies of
+# packages/create-personal-mcp, so they are updated here too.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 10
+    # Wait for new releases to settle; pnpm also refuses very recent releases.
+    cooldown:
+      default-days: 3
+    versioning-strategy: increase
+    commit-message:
+      prefix: deps
+    groups:
+      # Packages that must move together: the MCP handler, the MCP SDK it pins,
+      # the OAuth provider, and the Workers runtime, types and test integration.
+      cloudflare-mcp:
+        patterns:
+          - agents
+          - "@cloudflare/*"
+          - "@modelcontextprotocol/*"
+          - wrangler
+          - vitest
+          - zod
+        update-types: [minor, patch]
+      other:
+        patterns:
+          - "*"
+        update-types: [minor, patch]
+    # Major updates are not grouped, so each one arrives in its own pull request.
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns:
+          - "*"
+        update-types: [minor, patch]

@@ -1,0 +1,40 @@
+{
+  "name": "create-personal-mcp",
+  "version": "0.1.0",
+  "description": "Scaffold a personal remote MCP server for Cloudflare Workers, protected by GitHub login and an allowlist.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TomPenguin/personal-mcp.git",
+    "directory": "packages/create-personal-mcp"
+  },
+  "keywords": [
+    "mcp",
+    "cloudflare-workers",
+    "create",
+    "scaffold"
+  ],
+  "bin": {
+    "create-personal-mcp": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "template"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1",
+    "zod": "^4.2.0"
+  }
+}

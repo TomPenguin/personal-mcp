@@ -1,0 +1,22 @@
+{
+  "name": "{{WORKER_NAME}}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "cf-typegen": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "personal-mcp": "^{{PERSONAL_MCP_VERSION}}",
+    "zod": "{{VERSION:zod}}"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "{{VERSION:@cloudflare/vitest-plugin}}",
+    "typescript": "{{VERSION:typescript}}",
+    "vitest": "{{VERSION:vitest}}",
+    "wrangler": "{{VERSION:wrangler}}"
+  }
+}

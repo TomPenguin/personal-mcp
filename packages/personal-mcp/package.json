@@ -1,0 +1,52 @@
+{
+  "name": "personal-mcp",
+  "version": "0.1.0",
+  "description": "Run your own remote MCP server on Cloudflare Workers, protected by GitHub login and an allowlist.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TomPenguin/personal-mcp.git",
+    "directory": "packages/personal-mcp"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "cloudflare-workers",
+    "oauth",
+    "github"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p test-api",
+    "test": "vitest run",
+    "test:api": "vitest run --config vitest.api.config.ts"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "^1.4.2",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "^0.35.1",
+    "hono": "^5.0.0"
+  },
+  "peerDependencies": {
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "wrangler": "^4.172.1",
+    "zod": "^4.2.0"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
