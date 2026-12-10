@@ -6,14 +6,17 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "cf-typegen": "wrangler types",
-    "typecheck": "wrangler types && tsc --noEmit"
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "personal-mcp": "^{{PERSONAL_MCP_VERSION}}",
-    "zod": "^4.2.0"
+    "zod": "{{VERSION:zod}}"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "wrangler": "^4.172.1"
+    "@cloudflare/vitest-plugin": "{{VERSION:@cloudflare/vitest-plugin}}",
+    "typescript": "{{VERSION:typescript}}",
+    "vitest": "{{VERSION:vitest}}",
+    "wrangler": "{{VERSION:wrangler}}"
   }
 }

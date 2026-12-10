@@ -14,9 +14,17 @@ export interface RunOptions {
 	userAgent?: string;
 }
 
-function ownVersion(): string {
-	const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
-	return pkg.version;
+interface OwnPackage {
+	version: string;
+	devDependencies?: Record<string, string>;
+}
+
+/**
+ * This package's version, which matches the `personal-mcp` release it scaffolds,
+ * and its devDependencies, which pin the versions written into new projects.
+ */
+function ownPackage(): OwnPackage {
+	return JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as OwnPackage;
 }
 
 function detectPackageManager(userAgent: string | undefined) {
@@ -79,7 +87,14 @@ export async function run({ argv, input, output, cwd, userAgent }: RunOptions): 
 		if (allowlistAnswer === null) return abort(say);
 		const { logins } = parseAllowlist(allowlistAnswer);
 
-		await scaffold({ targetDir, workerName, allowlist: logins, personalMcpVersion: ownVersion() });
+		const pkg = ownPackage();
+		await scaffold({
+			targetDir,
+			workerName,
+			allowlist: logins,
+			personalMcpVersion: pkg.version,
+			dependencyVersions: pkg.devDependencies ?? {},
+		});
 
 		say(`\nCreated ${targetDir}`);
 		say(nextSteps({ dir: path.relative(cwd, targetDir) || ".", workerName, packageManager: detectPackageManager(userAgent) }));

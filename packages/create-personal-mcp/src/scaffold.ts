@@ -10,6 +10,21 @@ export interface ScaffoldOptions {
 	workerName: string;
 	allowlist: readonly string[];
 	personalMcpVersion: string;
+	/** Version ranges for the template's other dependencies, by package name. */
+	dependencyVersions: Readonly<Record<string, string>>;
+}
+
+const VERSION_PLACEHOLDER = /\{\{VERSION:([^}]+)\}\}/g;
+
+/** Replaces `{{VERSION:<package>}}` with the range from `versions`. Throws when one is missing. */
+export function fillVersions(content: string, versions: Readonly<Record<string, string>>): string {
+	return content.replace(VERSION_PLACEHOLDER, (_match, name: string) => {
+		const version = versions[name];
+		if (!version) {
+			throw new Error(`No version is defined for the template dependency "${name}".`);
+		}
+		return version;
+	});
 }
 
 export async function isUsableTarget(dir: string): Promise<boolean> {
@@ -37,6 +52,6 @@ export async function scaffold(options: ScaffoldOptions): Promise<void> {
 		for (const [placeholder, value] of Object.entries(replacements)) {
 			content = content.replaceAll(placeholder, value);
 		}
-		await writeFile(filePath, content);
+		await writeFile(filePath, fillVersions(content, options.dependencyVersions));
 	}
 }

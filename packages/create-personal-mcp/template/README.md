@@ -12,6 +12,8 @@ npm run dev
 
 Connect an MCP client to `http://localhost:8788/mcp`.
 
+Run the tests with `npm test`. They start the server in the Workers runtime.
+
 ## Add a tool
 
 ```ts
