@@ -117,14 +117,31 @@ In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connectio
 
 ## Using with Muse
 
-Meta's Muse does not sign in to MCP servers with OAuth. It connects with a fixed `Authorization` header, so it needs a personal API key. Anyone who has the key can use every tool as your account until you revoke it or it expires, so keep it only in Muse's credential prompt.
+Meta's Muse connects to `/mcp` with the usual GitHub sign-in. Paste this into Muse, with your server URL:
+
+```text
+Connect to my MCP server at https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/mcp over Streamable HTTP and sign in with OAuth.
+Send the header "User-Agent: Muse-{{WORKER_NAME}}/1.0" on every request, including connection tests and reconnects.
+When a tool returns an approval link, show me the link and do not open or approve it yourself. After I approve, call the same tool again with the same input.
+```
+
+- Open the sign-in link Muse gives you in a regular browser, and finish the whole sign-in in that browser. If it starts in one browser and ends in another, it stops with "This authorization was not started in this browser". Ask Muse for a new link and try again.
+- Without the `User-Agent` header, tool calls can fail with Cloudflare's "Error 1010: Access denied" (see "Troubleshooting").
+- Tools that need approval never run on Muse's answer alone. Open the approval link in your browser, sign in with GitHub, approve, and ask Muse to continue.
+
+### API keys, when OAuth is not possible
+
+If Muse cannot sign in with OAuth, connect it with a personal API key instead. Anyone who has the key can use every tool as your account until you revoke it or it expires, so keep it only in Muse's credential prompt.
 
 1. Turn API keys on in `src/index.ts`: add `apiKeys: true` to `createPersonalMcp({ ... })`. Then run `npm run check` and deploy (see "Deploy").
 2. Connect the admin endpoint `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/mcp/admin` in an MCP client that signs in with OAuth, such as Claude Code, and call `create_api_key` with a label such as `muse` and, if you like, `expires_in_days`. Copy the `key` from the result. It is not shown again.
-3. In Muse, ask it to connect to the MCP server at `https://{{WORKER_NAME}}.<your-subdomain>.workers.dev/mcp` over streamable HTTP, with the header `Authorization: Bearer <key>`. Enter the key when Muse asks for a credential, not in the chat.
-4. Tools that need approval never run on Muse's answer alone. Muse gets an approval link; open it in your browser, sign in with GitHub, approve, and ask Muse to continue.
+3. In the prompt above, replace "sign in with OAuth" with "send the header `Authorization: Bearer <key>`". Enter the key when Muse asks for a credential, not in the chat.
 
 Calls with the key are recorded and rate limited as the client `apikey:<label>`. The key works only at `/mcp`, never at `/mcp/admin`. It stops working when you call `revoke_api_key` or remove your account from `ALLOWED_GITHUB_USERS`.
+
+## Troubleshooting
+
+**"Error 1010: Access denied (browser_signature_banned)"** from any MCP client: Cloudflare blocked the request before it reached your Worker, because its `User-Agent` looks like a default automation client. Nothing appears in the Worker's logs. Configure the client to send a descriptive `User-Agent` header, such as `Muse-{{WORKER_NAME}}/1.0`, on every request. Keep Cloudflare's security settings as they are.
 
 ## Check before you deploy
 

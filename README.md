@@ -240,7 +240,7 @@ Tests call tools directly with `callTool` from `personal-mcp/testing`, without s
 | `version` | no | Version reported to MCP clients. Defaults to `0.0.0`. |
 | `rateLimit` | no | `{ limit, period }`: tool calls per client and user every 10 or 60 seconds. Defaults to 60 per 60 seconds. Set the same values on `TOOL_CALL_LIMITER`. |
 | `adminMcp` | no | Serve the admin tools at `/mcp/admin`. Defaults to `true`. |
-| `apiKeys` | no | Accept personal API keys (`Authorization: Bearer pmk_...`) at `/mcp` for clients that cannot sign in with OAuth, such as Meta's Muse. Keys are created, listed and revoked with the admin tools, stored only as digests in `OAUTH_KV`, and act as one GitHub account that must stay on the allowlist. They never work at `/mcp/admin`. Tool calls that need approval always use the approval page. A leaked key gives full access to your tools until it is revoked or expires. Defaults to `false`. |
+| `apiKeys` | no | Accept personal API keys (`Authorization: Bearer pmk_...`) at `/mcp` for clients that cannot sign in with OAuth. Keys are created, listed and revoked with the admin tools, stored only as digests in `OAUTH_KV`, and act as one GitHub account that must stay on the allowlist. They never work at `/mcp/admin`. Tool calls that need approval always use the approval page. A leaked key gives full access to your tools until it is revoked or expires. Defaults to `false`. |
 | `linkApprovalClients` | no | OAuth client IDs whose tool calls are always approved on the approval page in the browser, even when the client can ask the person itself. Use it for clients whose model could answer the question. Defaults to none. |
 
 The Worker needs these bindings and secrets:
@@ -272,6 +272,10 @@ The server asks GitHub for no scopes. It reads only the public profile of the ac
 4. If your account is on the allowlist, the client receives a token for `/mcp`. Otherwise the sign-in stops with "Access denied".
 
 Approvals are remembered in the browser for 30 days per client.
+
+Finish the sign-in in the browser where it started. Otherwise it stops with "This authorization was not started in this browser".
+
+If a client gets Cloudflare's "Error 1010: Access denied (browser_signature_banned)", Cloudflare blocked the request before it reached the Worker, because its `User-Agent` looks like a default automation client. Nothing appears in the Worker's logs. Configure the client to send a descriptive `User-Agent` header, such as `Muse-my-mcp/1.0`, on every request. Keep Cloudflare's security settings as they are. Generated projects describe connecting Meta's Muse in their README.
 
 ## Before production
 
