@@ -43,7 +43,6 @@ export async function scaffold(options: ScaffoldOptions): Promise<void> {
 
 	const replacements: Record<string, string> = {
 		"{{WORKER_NAME}}": options.workerName,
-		"{{ALLOWLIST}}": JSON.stringify(options.allowlist),
 		"{{PERSONAL_MCP_VERSION}}": options.personalMcpVersion,
 	};
 	for (const file of ["package.json", "wrangler.jsonc", "README.md", "src/index.ts"]) {
@@ -54,4 +53,17 @@ export async function scaffold(options: ScaffoldOptions): Promise<void> {
 		}
 		await writeFile(filePath, fillVersions(content, options.dependencyVersions));
 	}
+
+	// Local settings, ignored by git. Production uses `wrangler secret put` instead.
+	const example = await readFile(path.join(targetDir, ".dev.vars.example"), "utf8");
+	await writeFile(path.join(targetDir, ".dev.vars"), devVars(example, options.allowlist), { mode: 0o600 });
+}
+
+/** Fills `ALLOWED_GITHUB_USERS` in the content of `.dev.vars.example`. */
+export function devVars(example: string, allowlist: readonly string[]): string {
+	return example
+		.split("\n")
+		.filter((line) => !line.startsWith("# Copy to .dev.vars"))
+		.map((line) => (line.startsWith("ALLOWED_GITHUB_USERS=") ? `ALLOWED_GITHUB_USERS=${allowlist.join(",")}` : line))
+		.join("\n");
 }

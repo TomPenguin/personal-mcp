@@ -1,4 +1,6 @@
 # Copy to .dev.vars for local development. Never commit .dev.vars.
+# Comma-separated GitHub usernames allowed to connect, for example: octocat,monalisa
+ALLOWED_GITHUB_USERS=
 # From a GitHub OAuth app whose callback URL is http://localhost:8788/callback
 GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=

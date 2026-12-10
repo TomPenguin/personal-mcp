@@ -1,12 +1,21 @@
 # {{WORKER_NAME}}
 
 Your own remote MCP server on Cloudflare Workers.
-Only the GitHub accounts listed in `allowlist` in `src/index.ts` can connect.
+Only the GitHub accounts listed in `ALLOWED_GITHUB_USERS` can connect.
+
+## Choose who can connect
+
+`ALLOWED_GITHUB_USERS` holds comma-separated GitHub usernames, for example `octocat,monalisa`.
+Case and spaces do not matter. The server does not start while it is empty.
+
+- Local development: the line in `.dev.vars`
+- Production: `npx wrangler secret put ALLOWED_GITHUB_USERS`. A change takes effect at once, also for existing tokens.
 
 ## Develop locally
 
+Fill in a GitHub OAuth app for `http://localhost:8788/callback` and a cookie key in `.dev.vars`, then:
+
 ```sh
-cp .dev.vars.example .dev.vars   # fill in a GitHub OAuth app for http://localhost:8788/callback
 npm run dev
 ```
 
@@ -34,7 +43,6 @@ const forecast = defineTool({
 
 export default createPersonalMcp({
 	name: "{{WORKER_NAME}}",
-	allowlist: {{ALLOWLIST}},
 	tools: [whoami, forecast],
 });
 ```
@@ -44,6 +52,7 @@ Store API keys as secrets, never in code: `npx wrangler secret put WEATHER_API_K
 ## Deploy
 
 ```sh
+npx wrangler secret put ALLOWED_GITHUB_USERS
 npx wrangler secret put GITHUB_CLIENT_ID
 npx wrangler secret put GITHUB_CLIENT_SECRET
 npx wrangler secret put COOKIE_ENCRYPTION_KEY

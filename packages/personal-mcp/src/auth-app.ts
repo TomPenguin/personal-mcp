@@ -22,7 +22,8 @@ export interface AuthSecrets {
 
 export interface AuthAppOptions<Env> {
 	server: { name: string; description?: string };
-	allowlist: readonly string[];
+	/** Reads the allowlist from the environment of the current request. */
+	allowlist: (env: Env) => readonly string[];
 	secrets: (env: Env) => AuthSecrets;
 }
 
@@ -82,7 +83,7 @@ export function createAuthApp<Env extends object>(options: AuthAppOptions<Env>) 
 		});
 		const user = await fetchGithubUser(accessToken);
 
-		if (!isAllowedLogin(user.login, options.allowlist)) {
+		if (!isAllowedLogin(user.login, options.allowlist(c.env))) {
 			console.warn(`Denied GitHub account that is not on the allowlist: ${user.login}`);
 			return accessDeniedPage(user.login, headers);
 		}

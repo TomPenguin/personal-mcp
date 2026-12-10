@@ -1,3 +1,4 @@
+export { ALLOWLIST_VARIABLE } from "./allowlist.js";
 export type { PersonalMcpConfig } from "./config.js";
 export { PersonalMcpConfigError } from "./errors.js";
 export {

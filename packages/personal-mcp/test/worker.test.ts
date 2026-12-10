@@ -35,6 +35,7 @@ function makeEnv(overrides: Partial<TestEnv> = {}): TestEnv {
 		GITHUB_CLIENT_SECRET: "github-client-secret",
 		COOKIE_ENCRYPTION_KEY: "k".repeat(32),
 		GREETING: "Hello",
+		ALLOWED_GITHUB_USERS: "octocat",
 		...overrides,
 	};
 }
@@ -220,7 +221,6 @@ describe("createPersonalMcp", () => {
 		worker = createPersonalMcp<TestEnv>({
 			name: "Test MCP",
 			description: "A server for tests",
-			allowlist: ["octocat"],
 			tools: [whoami, greet, fail],
 		});
 	});
@@ -304,9 +304,12 @@ describe("createPersonalMcp", () => {
 		const { callback, clientId, verifier } = await signIn(worker, env, "octocat");
 		const token = await exchangeCode(worker, env, callback.headers.get("Location") as string, clientId, verifier);
 
-		const redeployed = createPersonalMcp<TestEnv>({ name: "Test MCP", allowlist: ["someone-else"], tools: [whoami] });
-		const response = await mcp(redeployed, env, token, 1, "tools/list", {});
+		env.ALLOWED_GITHUB_USERS = "someone-else, another";
+		const response = await mcp(worker, env, token, 1, "tools/list", {});
 		expect(response.status).toBe(403);
+
+		env.ALLOWED_GITHUB_USERS = "someone-else,OCTOCAT";
+		expect((await mcp(worker, env, token, 2, "tools/list", {})).status).toBe(200);
 	});
 
 	it("sends the user back to the client when they deny access", async () => {
@@ -383,6 +386,24 @@ describe("createPersonalMcp", () => {
 		expect(response.status).toBe(400);
 		expect(response.headers.get("Content-Type")).toContain("text/html");
 		expect(response.headers.get("Location")).toBeNull();
+	});
+
+	it("refuses every request while ALLOWED_GITHUB_USERS is missing or empty", async () => {
+		for (const value of [undefined, "", " ,, "]) {
+			const response = await worker.fetch(
+				new Request(`${ORIGIN}/.well-known/oauth-authorization-server`),
+				makeEnv({ ALLOWED_GITHUB_USERS: value }),
+				makeCtx(),
+			);
+			expect(response.status, String(value)).toBe(500);
+			expect(await response.text()).toContain("ALLOWED_GITHUB_USERS");
+		}
+	});
+
+	it("accepts allowlist entries with spaces and any case", async () => {
+		env.ALLOWED_GITHUB_USERS = " monalisa ,  OCTOCAT ,";
+		const { callback } = await signIn(worker, env, "OctoCat");
+		expect(callback.status).toBe(302);
 	});
 
 	it("reports missing secrets without starting the sign-in", async () => {
