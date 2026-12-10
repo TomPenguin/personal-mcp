@@ -1,0 +1,24 @@
+{
+  "name": "@personal-mcp/eslint-config",
+  "private": true,
+  "type": "module",
+  "description": "Lint rules of this repository. Type-aware linting needs the TypeScript 6 API, so this package has its own TypeScript.",
+  "exports": {
+    ".": "./index.js"
+  },
+  "dependencies": {
+    "@eslint-community/eslint-plugin-eslint-comments": "^4.8.1",
+    "@eslint/js": "^10.0.1",
+    "@vitest/eslint-plugin": "^1.6.28",
+    "eslint": "^10.16.0",
+    "eslint-import-resolver-typescript": "^4.4.6",
+    "eslint-plugin-functional": "^10.0.1",
+    "eslint-plugin-import-x": "^4.19.0",
+    "eslint-plugin-jsdoc": "^65.7.5",
+    "eslint-plugin-security": "^4.2.1",
+    "eslint-plugin-unicorn": "^80.0.0",
+    "globals": "^17.15.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0"
+  }
+}

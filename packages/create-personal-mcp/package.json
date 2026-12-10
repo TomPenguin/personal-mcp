@@ -20,21 +20,26 @@
   },
   "files": [
     "dist",
-    "template"
+    "template",
+    "tool-template"
   ],
   "engines": {
     "node": ">=22.12.0"
   },
   "scripts": {
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "tsdown",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.1",
     "@cloudflare/vitest-plugin": "^1.11.1",
+    "cf": "^1.0.0",
+    "tsdown": "^0.23.9",
     "typescript": "^7.0.2",
+    "vite": "^8.4.2",
     "vitest": "^5.1.2",
-    "wrangler": "^4.172.1",
     "zod": "^4.2.0"
   }
 }

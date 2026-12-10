@@ -1,0 +1,15 @@
+import { defineTool } from "personal-mcp";
+import { z } from "zod";
+
+export const {{TOOL_IDENTIFIER}} = defineTool({
+	name: "{{TOOL_NAME}}",
+	// What the tool does. The model reads this to decide when to call it.
+	description: "Echoes the text it receives. Replace this with what the tool does.",
+	// "read", "write" or "destructive". MCP clients ask before running tools that change or delete data,
+	// so keep this true to what the tool does. Limit what it can really do with the credentials you give it.
+	effect: "{{TOOL_EFFECT}}",
+	// The input, validated before `run` is called.
+	input: z.object({ text: z.string().min(1).describe("Text to echo") }),
+	// `env` holds bindings and secrets such as API keys. `user` is the signed-in GitHub account.
+	run: ({ text }, { user }) => `${text} (asked by ${user.login})`,
+});

@@ -1,13 +1,22 @@
 {
   "compilerOptions": {
-    "target": "es2022",
-    "lib": ["es2022"],
-    "module": "es2022",
+    "target": "es2023",
+    "lib": [
+      "es2023"
+    ],
+    "module": "esnext",
     "moduleResolution": "bundler",
     "strict": true,
-    "isolatedModules": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "exactOptionalPropertyTypes": false,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "isolatedModules": true
   }
 }

@@ -4,9 +4,9 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
 	plugins: [
 		cloudflareTest({
-			wrangler: { configPath: "./wrangler.jsonc" },
+			config: true,
 			miniflare: {
-				// Test values only. Real secrets go in .dev.vars and `wrangler secret put`.
+				// Test values only. Real secrets go in .dev.vars and `cf workers secrets update`.
 				bindings: {
 					ALLOWED_GITHUB_USERS: "octocat",
 					GITHUB_CLIENT_ID: "test-client-id",

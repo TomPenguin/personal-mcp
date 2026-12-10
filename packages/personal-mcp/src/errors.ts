@@ -1,15 +1,14 @@
-/** Thrown at startup when the configuration passed to `createPersonalMcp` is invalid. */
-export class PersonalMcpConfigError extends Error {
-	constructor(message: string) {
-		super(`[personal-mcp] ${message}`);
-		this.name = "PersonalMcpConfigError";
-	}
+const CONFIG_ERROR = "PersonalMcpConfigError";
+
+/** The error `createPersonalMcp` throws when the configuration is invalid. */
+export type PersonalMcpConfigError = Error & { readonly name: typeof CONFIG_ERROR };
+
+/** Creates the error `createPersonalMcp` throws when the configuration is invalid. */
+export function configError(message: string): PersonalMcpConfigError {
+	return Object.assign(new Error(`[personal-mcp] ${message}`), { name: CONFIG_ERROR } as const);
 }
 
-/** Thrown at request time when a required secret or binding is missing. */
-export class ServerMisconfiguredError extends Error {
-	constructor(message: string) {
-		super(`[personal-mcp] ${message}`);
-		this.name = "ServerMisconfiguredError";
-	}
+/** Returns true for the error `createPersonalMcp` throws when the configuration is invalid. */
+export function isPersonalMcpConfigError(error: unknown): error is PersonalMcpConfigError {
+	return error instanceof Error && error.name === CONFIG_ERROR;
 }

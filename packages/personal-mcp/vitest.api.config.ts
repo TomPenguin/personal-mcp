@@ -4,8 +4,13 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
 	plugins: [
 		cloudflareTest({
-			wrangler: { configPath: "./test-api/wrangler.jsonc" },
+			main: "./test-api/worker.ts",
 			miniflare: {
+				compatibilityDate: "2026-12-01",
+				compatibilityFlags: ["nodejs_compat", "global_fetch_strictly_public"],
+				kvNamespaces: ["OAUTH_KV"],
+				d1Databases: ["CALL_LOG"],
+				ratelimits: { TOOL_CALL_LIMITER: { namespace_id: "1001", simple: { limit: 5, period: 60 } } },
 				bindings: {
 					ALLOWED_GITHUB_USERS: "monalisa, OctoCat",
 					GITHUB_CLIENT_ID: "test-github-client-id",

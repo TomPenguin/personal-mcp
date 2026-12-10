@@ -1,20 +1,153 @@
 #!/usr/bin/env node
+/// <reference types="node" />
 // Generates a project with the built CLI, installs the local `personal-mcp` build into it,
-// and runs the project's own type check and tests.
+// checks its GitHub workflow and Dependabot config, adds a tool with `add-tool`, runs the project's
+// type check and tests, builds it for production, checks that the production build contains no
+// local-development code, and runs the pre-deploy `check`.
 // Run `pnpm build` first. Pass --keep to keep the generated project.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// The workflow is also checked with actionlint when it is on PATH or the ACTIONLINT variable points to it.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 
 const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const keep = process.argv.includes("--keep");
+const cli = path.join(root, "packages/create-personal-mcp/dist/cli.js");
+const shouldKeep = process.argv.includes("--keep");
 const work = mkdtempSync(path.join(tmpdir(), "personal-mcp-template-"));
+const DEV_MARKER = "personal-mcp/dev: local development only";
+const WORKFLOW = ".github/workflows/ci.yml";
+const DEPENDABOT = ".github/dependabot.yml";
+const PINNED_ACTION = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/;
+/** Every item of `create-personal-mcp check` passes in CI, except the production secrets, which need a Cloudflare login. */
+const EXPECTED_CHECK = [
+	"UNKNOWN Production secrets",
+	"PASS Production build",
+	"PASS Secrets in files",
+	"PASS Ignored files",
+	"PASS Tool effects",
+	"PASS Rate limit",
+	"PASS Type check",
+	"PASS Tests",
+	"PASS Redirect URLs",
+];
 
+/**
+ * Prints a command and runs it with its output shown.
+ * @param {string} command
+ * @param {readonly string[]} args
+ * @param {import("node:child_process").ExecFileSyncOptions} [options]
+ */
 function run(command, args, options = {}) {
 	console.log(`$ ${command} ${args.join(" ")}`);
 	return execFileSync(command, args, { stdio: "inherit", ...options });
+}
+
+/**
+ * Lists every file below a directory.
+ * @param {string} directory
+ */
+function filesBelow(directory) {
+	return readdirSync(directory, { recursive: true, encoding: "utf8" })
+		.map((name) => path.join(directory, name))
+		.filter((file) => statSync(file).isFile());
+}
+
+/**
+ * @typedef {{ uses?: string, run?: string, with?: Record<string, unknown> }} Step
+ * @typedef {{ on?: { pull_request?: unknown, push?: { branches?: string[] } }, permissions?: { contents?: string }, jobs?: Record<string, { steps?: Step[] }> }} Workflow
+ * @typedef {{ updates?: { "package-ecosystem"?: string }[] }} Dependabot
+ */
+
+/**
+ * Reads and parses a YAML file of the generated project.
+ * @param {string} file
+ * @returns {unknown}
+ */
+function readYaml(file) {
+	if (!existsSync(file)) throw new Error(`The generated project has no ${file}`);
+	/** @type {unknown} */
+	const parsed = parse(readFileSync(file, "utf8"));
+	if (typeof parsed !== "object" || parsed === null) throw new Error(`${file} is not a YAML mapping.`);
+	return parsed;
+}
+
+/**
+ * Returns what is wrong with the generated workflow: its triggers, permissions, pinned actions and commands.
+ * @param {Workflow} workflow
+ */
+function workflowProblems(workflow) {
+	const steps = Object.values(workflow.jobs ?? {}).flatMap((job) => job.steps ?? []);
+	const unpinned = steps.map((step) => step.uses ?? "").filter((uses) => uses !== "" && !PINNED_ACTION.test(uses));
+	const checkouts = steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+	const commands = new Set(steps.map((step) => step.run).filter((command) => command !== undefined));
+	const required = ["npm ci", "npm run typecheck", "npm test", "npm run build", "npm run check"];
+	return [
+		[workflow.on?.pull_request !== undefined, "it must run on pull requests"],
+		[workflow.on?.push?.branches?.includes("main") === true, "it must run on pushes to main"],
+		[workflow.permissions?.contents === "read", "it must set permissions: contents: read"],
+		[unpinned.length === 0, `actions not pinned to a commit: ${unpinned.join(", ")}`],
+		[checkouts.every((step) => step.with?.["persist-credentials"] === false), "checkout must set persist-credentials: false"],
+		[[...commands].every((command) => !/\bdeploy\b/.test(command)), "it must never deploy"],
+		[required.every((command) => commands.has(command)), `it must run ${required.join(", ")}`],
+	]
+		.filter(([isFine]) => !isFine)
+		.map(([, problem]) => problem);
+}
+
+/**
+ * Validates the workflow with actionlint when it is available.
+ * @param {string} project
+ */
+function lintWorkflow(project) {
+	const actionlint = process.env.ACTIONLINT ?? "actionlint";
+	const probe = spawnSync(actionlint, ["-version"], { stdio: "ignore" });
+	if (probe.error === undefined && probe.status === 0) {
+		run(actionlint, [WORKFLOW], { cwd: project });
+	} else {
+		console.log("actionlint was not found; checked the workflow by parsing it only.");
+	}
+}
+
+/**
+ * Checks the generated workflow and Dependabot config: valid YAML, CI that never deploys, actions pinned to commits.
+ * @param {string} project
+ */
+function checkGitHubFiles(project) {
+	const problems = workflowProblems(/** @type {Workflow} */ (readYaml(path.join(project, WORKFLOW))));
+	if (problems.length > 0) throw new Error(`${WORKFLOW}: ${problems.join("; ")}`);
+	const dependabot = /** @type {Dependabot} */ (readYaml(path.join(project, DEPENDABOT)));
+	const ecosystems = new Set((dependabot.updates ?? []).map((update) => update["package-ecosystem"]));
+	if (!ecosystems.has("npm") || !ecosystems.has("github-actions")) {
+		throw new Error(`${DEPENDABOT} must update npm packages and GitHub Actions.`);
+	}
+	lintWorkflow(project);
+	console.log(`${WORKFLOW} and ${DEPENDABOT} are valid.`);
+}
+
+/**
+ * Runs `create-personal-mcp check` without Cloudflare credentials and checks each item's status.
+ * @param {string} project
+ */
+function runPreDeployCheck(project) {
+	const home = path.join(work, "home");
+	mkdirSync(home, { recursive: true });
+	const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), CLOUDFLARE_AUTH_USE_KEYRING: "false" };
+	delete env.CLOUDFLARE_API_TOKEN;
+	delete env.CLOUDFLARE_AUTH_PROFILE;
+	console.log(`$ node ${cli} check (without Cloudflare credentials)`);
+	const output = execFileSync("node", [cli, "check"], { cwd: project, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+	console.log(output);
+	const statuses = output
+		.split("\n")
+		.map((line) => /^(PASS|FAIL|UNKNOWN) +([^:]+):/.exec(line))
+		.filter((match) => match !== null)
+		.map((match) => `${match[1]} ${match[2]}`);
+	if (JSON.stringify(statuses) !== JSON.stringify(EXPECTED_CHECK)) {
+		throw new Error(`Unexpected check results:\n${statuses.join("\n")}\nExpected:\n${EXPECTED_CHECK.join("\n")}`);
+	}
 }
 
 try {
@@ -23,7 +156,7 @@ try {
 	if (!tarball) throw new Error("pnpm pack did not produce a tarball");
 
 	console.log("$ create-personal-mcp (answers: my-mcp, default Worker name, octocat)");
-	execFileSync("node", [path.join(root, "packages/create-personal-mcp/dist/cli.js")], {
+	execFileSync("node", [cli], {
 		cwd: work,
 		input: "my-mcp\n\noctocat\n",
 		stdio: ["pipe", "inherit", "inherit"],
@@ -32,15 +165,39 @@ try {
 
 	const project = path.join(work, "my-mcp");
 	const manifestPath = path.join(project, "package.json");
+	/** @type {unknown} */
 	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-	manifest.dependencies["personal-mcp"] = `file:${path.join(work, tarball)}`;
-	writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+	if (typeof manifest !== "object" || manifest === null || !("dependencies" in manifest) || typeof manifest.dependencies !== "object") {
+		throw new Error("The generated package.json has no dependencies.");
+	}
+	const localManifest = { ...manifest, dependencies: { ...manifest.dependencies, "personal-mcp": `file:${path.join(work, tarball)}` } };
+	writeFileSync(manifestPath, `${JSON.stringify(localManifest, undefined, 2)}\n`);
 
+	checkGitHubFiles(project);
 	run("npm", ["install", "--no-audit", "--no-fund"], { cwd: project });
+	run("node", [cli, "add-tool", "sample_tool", "write"], { cwd: project });
 	run("npm", ["run", "typecheck"], { cwd: project });
 	run("npm", ["test"], { cwd: project });
-	console.log("Generated project passed its type check and tests.");
+	const output = path.join(project, ".cloudflare/output/v1");
+	const filesWithMarker = () => {
+		const built = filesBelow(output);
+		if (built.length === 0) throw new Error(`The build wrote nothing to ${output}`);
+		return built.filter((file) => readFileSync(file, "utf8").includes(DEV_MARKER));
+	};
+
+	// The local build must contain the marker, or the check below would prove nothing.
+	run("npx", ["cf", "build", "--mode", "local-dev"], { cwd: project });
+	if (filesWithMarker().length === 0) throw new Error("The local build does not contain the marker of personal-mcp/dev.");
+
+	run("npx", ["cf", "build"], { cwd: project });
+	const leaks = filesWithMarker();
+	if (leaks.length > 0) {
+		throw new Error(`The production build contains local-development code:\n${leaks.join("\n")}`);
+	}
+	console.log("The production build contains no local-development code.");
+	runPreDeployCheck(project);
+	console.log("Generated project passed the GitHub files check, add-tool, its type check, its tests, the production build check and the pre-deploy check.");
 } finally {
-	if (keep) console.log(`Kept ${work}`);
+	if (shouldKeep) console.log(`Kept ${work}`);
 	else rmSync(work, { recursive: true, force: true });
 }

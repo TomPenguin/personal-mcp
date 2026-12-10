@@ -1,13 +1,13 @@
-import type { ConsentDescription } from "@cloudflare/workers-oauth-provider";
+import { type ConsentDescription } from "@cloudflare/workers-oauth-provider";
 
 /** Escapes text for safe use in HTML content and attributes. */
 export function escapeHtml(text: string): string {
 	return text
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#039;");
+		.replaceAll('&', "&amp;")
+		.replaceAll('<', "&lt;")
+		.replaceAll('>', "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll('\'', "&#039;");
 }
 
 const PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'";
@@ -46,21 +46,34 @@ ${body}
 </html>`;
 }
 
-function htmlResponse(html: string, status: number, headers = new Headers()): Response {
-	headers.set("Content-Type", "text/html; charset=utf-8");
-	headers.append("Content-Security-Policy", PAGE_CSP);
-	headers.set("X-Frame-Options", "DENY");
-	headers.set("Referrer-Policy", "no-referrer");
-	headers.set("Cache-Control", "no-store");
-	return new Response(html, { status, headers });
+const PAGE_HEADERS: readonly (readonly [string, string])[] = [
+	["Content-Type", "text/html; charset=utf-8"],
+	["X-Frame-Options", "DENY"],
+	["Referrer-Policy", "no-referrer"],
+	["Cache-Control", "no-store"],
+];
+
+/**
+ * Headers for an HTML page: the given headers (such as cookies), with the page's own
+ * content type and security headers replacing any of the same name. The CSP is added to any existing one.
+ */
+export function pageHeaders(headers: Headers = new Headers()): Headers {
+	const replaced = new Set(PAGE_HEADERS.map(([name]) => name.toLowerCase()));
+	const kept = [...headers].filter(([name]) => !replaced.has(name.toLowerCase()));
+	return new Headers([...kept, ...PAGE_HEADERS, ["Content-Security-Policy", PAGE_CSP]] as [string, string][]);
 }
 
+function htmlResponse(html: string, status: number, headers?: Headers): Response {
+	return new Response(html, { status, headers: pageHeaders(headers) });
+}
+
+/** What the approval page shows: the server, the client asking for access, and the consent handle to post back. */
 export interface ConsentPageOptions {
-	server: { name: string; description?: string };
-	details: ConsentDescription;
-	handle: string;
+	readonly server: { readonly name: string; readonly description?: string };
+	readonly details: ConsentDescription;
+	readonly handle: string;
 	/** Headers from `beginConsent()`: the browser binding cookie and anti-framing headers. */
-	headers: Headers;
+	readonly headers: Headers;
 }
 
 /** The page where the user approves a new MCP client before signing in with GitHub. */
@@ -137,4 +150,109 @@ export function errorPage(message: string, status: number): Response {
 		),
 		status,
 	);
+}
+
+/* v8 ignore start -- the unit tests of this file */
+if (import.meta.vitest) {
+	const { describe, expect, it } = import.meta.vitest;
+
+	const details: ConsentDescription = {
+		clientId: "client-1",
+		clientName: "Test Client",
+		redirectUri: "https://app.example.com/callback",
+		redirectHost: "app.example.com",
+		redirectIsLoopback: false,
+		scope: [],
+	};
+
+	interface RenderOptions {
+		readonly details?: Partial<ConsentDescription>;
+		readonly server?: { readonly name: string; readonly description?: string };
+	}
+
+	function render({ details: overrides = {}, server = { name: "My MCP" } }: RenderOptions = {}) {
+		const headers = new Headers({ "Set-Cookie": "__Host-oauth-consent-x=1; Path=/; Secure; HttpOnly" });
+		return consentPage({ server, details: { ...details, ...overrides }, handle: "handle-1", headers });
+	}
+
+	describe("escapeHtml", () => {
+		it("escapes the characters that matter in HTML", () => {
+			expect(escapeHtml(`<a href="x">'&'</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&#039;&amp;&#039;&lt;/a&gt;");
+		});
+	});
+
+	describe("consentPage", () => {
+		it("shows the client and where access goes, with an approve and a deny button", async () => {
+			const response = render({ server: { name: "My MCP", description: "Personal tools" } });
+			expect(response.status).toBe(200);
+			const html = await response.text();
+			expect(html).toContain("Allow <strong>Test Client</strong> to use this server?");
+			expect(html).toContain("<dd>app.example.com</dd>");
+			expect(html).toContain("Personal tools");
+			expect(html).toContain('name="handle" value="handle-1"');
+			expect(html).toContain('value="approve"');
+			expect(html).toContain('value="deny"');
+			expect(html).toContain("Its name is not verified.");
+			expect(html).not.toContain("app on your computer");
+		});
+
+		it("keeps the binding cookie and forbids framing and caching", () => {
+			const response = render();
+			expect(response.headers.get("Set-Cookie")).toContain("__Host-oauth-consent-x=1");
+			expect(response.headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+			expect(response.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+			expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+			expect(response.headers.get("Cache-Control")).toBe("no-store");
+		});
+
+		it("escapes everything that comes from the client", async () => {
+			const html = await render({
+				details: { clientName: '<script>alert("x")</script>', redirectHost: "<img src=x>", scope: ["<b>"] },
+			}).text();
+			expect(html).not.toContain("<script>alert");
+			expect(html).not.toContain("<img src=x>");
+			expect(html).not.toContain("<b>");
+			expect(html).toContain("&lt;script&gt;");
+		});
+
+		it("names a verified publisher and warns about local apps", async () => {
+			const html = await render({ details: { clientDomain: "client.example.com", redirectIsLoopback: true, scope: ["read"] } }).text();
+			expect(html).toContain("<dt>Published by</dt><dd>client.example.com</dd>");
+			expect(html).not.toContain("Its name is not verified.");
+			expect(html).toContain("app on your computer");
+			expect(html).toContain("<dt>Scopes</dt><dd>read</dd>");
+		});
+	});
+
+	describe("accessDeniedPage", () => {
+		it("answers 403 and names the escaped account", async () => {
+			const response = accessDeniedPage("<evil>");
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain("<strong>&lt;evil&gt;</strong> is not allowed");
+		});
+	});
+
+	describe("errorPage", () => {
+		it("uses the given status and escapes the message", async () => {
+			const response = errorPage("Bad <thing>", 502);
+			expect(response.status).toBe(502);
+			expect(await response.text()).toContain("Bad &lt;thing&gt;");
+		});
+	});
+
+	describe("pageHeaders", () => {
+		it("keeps other headers, replaces the page headers and adds to the CSP without changing the input", () => {
+			const input = new Headers([
+				["Content-Type", "text/plain"],
+				["Content-Security-Policy", "frame-ancestors 'none'"],
+				["Set-Cookie", "a=1"],
+				["Set-Cookie", "b=2"],
+			]);
+			const headers = pageHeaders(input);
+			expect(headers.get("Content-Type")).toBe("text/html; charset=utf-8");
+			expect(headers.getSetCookie()).toEqual(["a=1", "b=2"]);
+			expect(headers.get("Content-Security-Policy")).toBe(`frame-ancestors 'none', ${PAGE_CSP}`);
+			expect(input.get("Content-Type")).toBe("text/plain");
+		});
+	});
 }

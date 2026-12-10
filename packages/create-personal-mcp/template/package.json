@@ -3,20 +3,26 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "cf-typegen": "wrangler types",
-    "typecheck": "wrangler types && tsc --noEmit",
-    "test": "vitest run"
+    "dev": "cf dev",
+    "dev:local": "cf dev --mode local-dev",
+    "build": "cf build",
+    "preview": "cf build && vite preview",
+    "check": "npx --yes create-personal-mcp@{{PERSONAL_MCP_VERSION}} check",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types && tsc",
+    "test": "vitest run",
+    "add-tool": "npx --yes create-personal-mcp@{{PERSONAL_MCP_VERSION}} add-tool"
   },
   "dependencies": {
     "personal-mcp": "^{{PERSONAL_MCP_VERSION}}",
     "zod": "{{VERSION:zod}}"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "{{VERSION:@cloudflare/vite-plugin}}",
     "@cloudflare/vitest-plugin": "{{VERSION:@cloudflare/vitest-plugin}}",
+    "cf": "{{VERSION:cf}}",
     "typescript": "{{VERSION:typescript}}",
-    "vitest": "{{VERSION:vitest}}",
-    "wrangler": "{{VERSION:wrangler}}"
+    "vite": "{{VERSION:vite}}",
+    "vitest": "{{VERSION:vitest}}"
   }
 }

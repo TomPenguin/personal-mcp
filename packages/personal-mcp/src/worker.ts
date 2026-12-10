@@ -1,26 +1,33 @@
-import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
-import { createMcpHandler } from "agents/mcp/server";
+import { type OAuthHelpers, OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { env as runtimeEnv } from "cloudflare:workers";
 import { ALLOWLIST_VARIABLE, isAllowedLogin, parseAllowlist } from "./allowlist.js";
 import { type AuthSecrets, createAuthApp } from "./auth-app.js";
-import { type PersonalMcpConfig, resolveConfig } from "./config.js";
-import { PersonalMcpConfigError, ServerMisconfiguredError } from "./errors.js";
-import { buildServer, type GitHubUser } from "./tool.js";
+import { type PersonalMcpConfig, type ResolvedConfig, resolveConfig } from "./config.js";
+import { type Effects, type Fetch, runtimeEffects } from "./effects.js";
+import { configError } from "./errors.js";
+import { err, ok, type Result } from "./result.js";
+import { findRoute, type RouteDefinition, runRoute } from "./routes.js";
+import { emptyClientDirectory, oauthClientDirectory } from "./clients.js";
+import { MCP_PATH, serveMcp } from "./serve.js";
+import { buildLink } from "./signing.js";
+import { type GitHubUser, type ToolContext } from "./tool.js";
+
+export { MCP_PATH } from "./serve.js";
 
 /** Bindings, variables and secrets the Worker needs. */
 export interface PersonalMcpEnv {
 	/** KV namespace for OAuth clients, grants and tokens. */
-	OAUTH_KV: KVNamespace;
+	readonly OAUTH_KV: KVNamespace;
 	/** Comma-separated GitHub usernames allowed to connect, for example `octocat,monalisa`. Required. */
-	ALLOWED_GITHUB_USERS?: string;
+	readonly ALLOWED_GITHUB_USERS?: string;
 	/** Client ID of your GitHub OAuth app. */
-	GITHUB_CLIENT_ID?: string;
+	readonly GITHUB_CLIENT_ID?: string;
 	/** Client secret of your GitHub OAuth app. */
-	GITHUB_CLIENT_SECRET?: string;
+	readonly GITHUB_CLIENT_SECRET?: string;
 	/** Random string of at least 32 characters, for example from `openssl rand -hex 32`. */
-	COOKIE_ENCRYPTION_KEY?: string;
+	readonly COOKIE_ENCRYPTION_KEY?: string;
 	/** Public URL of the MCP endpoint. Defaults to `<request origin>/mcp`. */
-	MCP_RESOURCE?: string;
+	readonly MCP_RESOURCE?: string;
 }
 
 /** The Worker. Use it as the default export of your entry point. */
@@ -28,29 +35,141 @@ export interface PersonalMcpWorker<Env = Cloudflare.Env> {
 	fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response>;
 }
 
-/** Path of the MCP endpoint. */
-export const MCP_PATH = "/mcp";
 const MIN_COOKIE_KEY_LENGTH = 32;
 
-function readSecrets(env: PersonalMcpEnv): AuthSecrets {
-	const missing = (["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "COOKIE_ENCRYPTION_KEY"] as const).filter(
-		(name) => !env[name],
+/** Reads the sign-in secrets from the environment. */
+export function readSecrets(env: PersonalMcpEnv): Result<AuthSecrets> {
+	const {
+		GITHUB_CLIENT_ID: githubClientId,
+		GITHUB_CLIENT_SECRET: githubClientSecret,
+		COOKIE_ENCRYPTION_KEY: cookieEncryptionKey,
+	} = env;
+	if (!githubClientId || !githubClientSecret || !cookieEncryptionKey) {
+		const secrets = [
+			["GITHUB_CLIENT_ID", githubClientId],
+			["GITHUB_CLIENT_SECRET", githubClientSecret],
+			["COOKIE_ENCRYPTION_KEY", cookieEncryptionKey],
+		] as const;
+		const missing = secrets.filter(([, value]) => !value).map(([name]) => name);
+		return err(`[personal-mcp] Missing secret(s): ${missing.join(", ")}`);
+	}
+	return cookieEncryptionKey.length < MIN_COOKIE_KEY_LENGTH
+		? err(`[personal-mcp] COOKIE_ENCRYPTION_KEY must be at least ${MIN_COOKIE_KEY_LENGTH} characters`)
+		: ok({ githubClientId, githubClientSecret, cookieEncryptionKey });
+}
+
+const allowlistOf = (env: unknown) => parseAllowlist((env as PersonalMcpEnv).ALLOWED_GITHUB_USERS);
+
+/** The public URL of the MCP endpoint for a request: `MCP_RESOURCE` when it is set, otherwise `<request origin>/mcp`. */
+export const resourceFor = (request: Request, env: unknown): string => {
+	const configured = (env as PersonalMcpEnv).MCP_RESOURCE;
+	return configured === undefined || configured === "" ? new URL(MCP_PATH, request.url).href : configured;
+};
+
+const misconfigured = (): Response =>
+	new Response(`The server is not configured: ${ALLOWLIST_VARIABLE} is missing or invalid. Check its logs.`, {
+		status: 500,
+		headers: { "Content-Type": "text/plain; charset=utf-8" },
+	});
+
+const accessDenied = (): Response =>
+	Response.json(
+		{ error: "access_denied", error_description: "This account is not allowed to use this server." },
+		{ status: 403 },
 	);
-	if (missing.length > 0) {
-		throw new ServerMisconfiguredError(`Missing secret(s): ${missing.join(", ")}`);
-	}
-	if ((env.COOKIE_ENCRYPTION_KEY as string).length < MIN_COOKIE_KEY_LENGTH) {
-		throw new ServerMisconfiguredError(`COOKIE_ENCRYPTION_KEY must be at least ${MIN_COOKIE_KEY_LENGTH} characters`);
-	}
-	return {
-		githubClientId: env.GITHUB_CLIENT_ID as string,
-		githubClientSecret: env.GITHUB_CLIENT_SECRET as string,
-		cookieEncryptionKey: env.COOKIE_ENCRYPTION_KEY as string,
+
+/** Returns `create(key)`, computed once per key. */
+function memoize<T>(create: (key: string) => T): (key: string) => T {
+	const cache = new Map<string, T>();
+	return (key) => {
+		const cached = cache.get(key);
+		if (cached !== undefined) {
+			return cached;
+		}
+		const created = create(key);
+		cache.set(key, created);
+		return created;
 	};
 }
 
-function allowlistOf(env: unknown): readonly string[] {
-	return parseAllowlist((env as PersonalMcpEnv).ALLOWED_GITHUB_USERS);
+/** Builds the Worker from a validated configuration and the given side effects. */
+export function buildWorker<Env>(resolved: ResolvedConfig<Env>, effects: Effects): PersonalMcpWorker<Env> {
+	const apiHandler = {
+		fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+			// Checked on every request, so removing an account from the allowlist
+			// also stops the tokens it was issued earlier.
+			const user = (ctx as ExecutionContext & { props?: Partial<GitHubUser> }).props;
+			const allowlist = allowlistOf(env);
+			if (!user || !allowlist.ok || !isAllowedLogin(user.login, allowlist.value)) {
+				return Promise.resolve(accessDenied());
+			}
+			const signedIn: GitHubUser = { login: String(user.login), name: String(user.name ?? user.login) };
+			const origin = new URL(resourceFor(request, env)).origin;
+			const key = (env as PersonalMcpEnv).COOKIE_ENCRYPTION_KEY ?? "";
+			const link = (path: string, params?: Readonly<Record<string, string>>) =>
+				buildLink(effects, { key, origin, user: signedIn, path, params });
+			const auth = (ctx as ExecutionContext & { auth?: { readonly clientId?: string } }).auth;
+			const helpers = (env as { readonly OAUTH_PROVIDER?: OAuthHelpers }).OAUTH_PROVIDER;
+			return serveMcp({
+				request,
+				env,
+				ctx,
+				config: resolved,
+				context: { user: signedIn, env, link },
+				clientId: auth?.clientId ?? "unknown",
+				clients: helpers ? oauthClientDirectory(helpers, allowlist.value) : emptyClientDirectory,
+				effects,
+			});
+		},
+	};
+
+	const authApp = createAuthApp<Env>({
+		server: { name: resolved.name, description: resolved.description },
+		allowlist: (env) => {
+			const allowlist = allowlistOf(env);
+			return allowlist.ok ? allowlist.value : [];
+		},
+		secrets: (env) => readSecrets(env as PersonalMcpEnv),
+		effects,
+	});
+
+	const defaultHandler = async (request: Request, env: Env): Promise<Response> => {
+		const route = findRoute(resolved.routes, request);
+		if (!route) {
+			return authApp(request, env as never);
+		}
+		const secrets = readSecrets(env as PersonalMcpEnv);
+		if (!secrets.ok) {
+			effects.log.error(secrets.error);
+			return new Response("The server is not configured correctly. Check its logs.", { status: 500 });
+		}
+		return runRoute(route, request, env, { key: secrets.value.cookieEncryptionKey, effects });
+	};
+
+	const providerFor = memoize(
+		(resource) =>
+			new OAuthProvider<Env>({
+				apiRoute: MCP_PATH,
+				apiHandler,
+				defaultHandler: { fetch: (request, env) => defaultHandler(request, env) },
+				authorizeEndpoint: "/authorize",
+				tokenEndpoint: "/token",
+				clientRegistrationEndpoint: "/register",
+				clientIdMetadataDocumentEnabled: true,
+				resourceMetadata: { resource, resource_name: resolved.name },
+			}),
+	);
+
+	return {
+		fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+			const allowlist = allowlistOf(env);
+			if (!allowlist.ok) {
+				effects.log.error(allowlist.error);
+				return Promise.resolve(misconfigured());
+			}
+			return providerFor(resourceFor(request, env)).fetch(request, env, ctx);
+		},
+	};
 }
 
 /**
@@ -60,84 +179,691 @@ function allowlistOf(env: unknown): readonly string[] {
  * Throws `PersonalMcpConfigError` when the configuration is invalid or `ALLOWED_GITHUB_USERS`
  * lists no valid GitHub username, so the Worker does not start.
  * The allowlist is read again on every request, so changing the secret takes effect at once.
+ * @example
+ * ```ts
+ * import { createPersonalMcp, whoami } from "personal-mcp";
+ * import { greet } from "./tools/greet";
+ *
+ * export default createPersonalMcp({
+ *   name: "My MCP",
+ *   tools: [whoami, greet],
+ * });
+ * ```
  */
-export function createPersonalMcp<Env = Cloudflare.Env>(
-	config: PersonalMcpConfig<Env>,
-): PersonalMcpWorker<Env> {
+export function createPersonalMcp<Env = Cloudflare.Env>(config: PersonalMcpConfig<Env>): PersonalMcpWorker<Env> {
+	const worker = startWorker(config);
+	if (!worker.ok) {
+		// eslint-disable-next-line functional/no-throw-statements -- the Workers runtime stops a Worker from starting only when its entry point throws
+		throw configError(worker.error);
+	}
+	return worker.value;
+}
+
+/** Validates the configuration and the allowlist, then builds the Worker with the real side effects. */
+function startWorker<Env>(config: PersonalMcpConfig<Env>): Result<PersonalMcpWorker<Env>> {
 	const resolved = resolveConfig(config);
-	if (runtimeEnv) {
-		allowlistOf(runtimeEnv);
+	if (!resolved.ok) {
+		return err(resolved.error);
+	}
+	// Outside the Workers runtime there may be no environment to check yet.
+	const startupEnv = runtimeEnv as Partial<PersonalMcpEnv> | undefined;
+	const allowlist = startupEnv ? allowlistOf(startupEnv) : ok([]);
+	return allowlist.ok ? ok(buildWorker(resolved.value, runtimeEffects)) : err(allowlist.error);
+}
+
+/* v8 ignore start -- the unit tests of this file */
+if (import.meta.vitest) {
+	const { describe, expect, it, vi } = import.meta.vitest;
+	const { z } = await import("zod");
+	const { defineTool } = await import("./tool.js");
+	const { whoami } = await import("./tools/whoami.js");
+	const { isPersonalMcpConfigError } = await import("./errors.js");
+	const { memoryKv } = await import("../test/support/memory-kv.js");
+	const { defineRoute } = await import("./routes.js");
+
+	const ORIGIN = "http://localhost:8788";
+	const RESOURCE = `${ORIGIN}/mcp`;
+	const CLIENT_REDIRECT = "http://localhost:9999/callback";
+
+	interface TestEnv extends PersonalMcpEnv {
+		GREETING: string;
 	}
 
-	const apiHandler = {
-		fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-			// Checked on every request, so removing an account from the allowlist
-			// also stops the tokens it was issued earlier.
-			const user = (ctx as ExecutionContext & { props?: Partial<GitHubUser> }).props;
-			if (!user || !isAllowedLogin(user.login, allowlistOf(env))) {
-				return Promise.resolve(
-					Response.json(
-						{ error: "access_denied", error_description: "This account is not allowed to use this server." },
-						{ status: 403 },
-					),
-				);
-			}
-			const signedIn: GitHubUser = { login: String(user.login), name: String(user.name ?? user.login) };
-			const handler = createMcpHandler(
-				() =>
-					buildServer({
-						name: resolved.name,
-						version: resolved.version,
-						tools: resolved.tools,
-						context: { user: signedIn, env },
-					}),
-				{ route: MCP_PATH, authContext: { props: { ...signedIn } } },
-			);
-			return handler(request, env, ctx);
-		},
-	};
+	/** The part of a JSON-RPC response that the tests read. */
+	interface RpcResponse {
+		readonly id?: number;
+		readonly result?: {
+			readonly serverInfo?: { readonly name?: string };
+			readonly tools?: readonly { readonly name: string }[];
+			readonly content?: readonly { readonly type: string; readonly text: string }[];
+			readonly isError?: boolean;
+		};
+		readonly error?: unknown;
+	}
 
-	const authApp = createAuthApp<Env & object>({
-		server: { name: resolved.name, description: resolved.description },
-		allowlist: allowlistOf,
-		secrets: (env) => readSecrets(env as unknown as PersonalMcpEnv),
+	const greet = defineTool({
+		name: "greet",
+		description: "Greets someone with the configured greeting.",
+		effect: "read",
+		input: z.object({ name: z.string() }),
+		run: ({ name }, { env, user }: ToolContext<TestEnv>) => `${env.GREETING}, ${name}! (from ${user.login})`,
 	});
 
-	const providers = new Map<string, OAuthProvider<Env>>();
-	function providerFor(resource: string): OAuthProvider<Env> {
-		let provider = providers.get(resource);
-		if (!provider) {
-			provider = new OAuthProvider<Env>({
-				apiRoute: MCP_PATH,
-				apiHandler,
-				defaultHandler: authApp as unknown as ExportedHandler<Env>,
-				authorizeEndpoint: "/authorize",
-				tokenEndpoint: "/token",
-				clientRegistrationEndpoint: "/register",
-				clientIdMetadataDocumentEnabled: true,
-				resourceMetadata: { resource, resource_name: resolved.name },
-			});
-			providers.set(resource, provider);
+	const fail = defineTool<undefined, TestEnv>({
+		name: "fail",
+		description: "Always throws.",
+		effect: "destructive",
+		run: () => Promise.reject(new Error("boom")),
+	});
+
+	const makeEnv = (overrides: Partial<TestEnv> = {}): TestEnv => ({
+		OAUTH_KV: memoryKv(),
+		GITHUB_CLIENT_ID: "github-client-id",
+		GITHUB_CLIENT_SECRET: "github-client-secret",
+		COOKIE_ENCRYPTION_KEY: "k".repeat(32),
+		GREETING: "Hello",
+		ALLOWED_GITHUB_USERS: "octocat",
+		...overrides,
+	});
+
+	const makeCtx = (): ExecutionContext =>
+		({
+			waitUntil: () => {
+				// The tests do not wait for background work.
+			},
+			passThroughOnException: () => {
+				// The tests have no origin to fall back to.
+			},
+			props: {},
+		}) as unknown as ExecutionContext;
+
+	/** Reads one `Set-Cookie` header. */
+	const parseSetCookie = (header: string) => {
+		const [pair = "", ...attributes] = header.split(";");
+		const index = pair.indexOf("=");
+		const value = pair.slice(index + 1).trim();
+		return {
+			name: pair.slice(0, index).trim(),
+			value,
+			isExpired: attributes.some((attribute) => /max-age=0\b/i.test(attribute.trim())) || value === "",
+		};
+	};
+
+	/** Keeps cookies between requests, like a browser. Returns a new jar for each response. */
+	const storeCookies = (jar: ReadonlyMap<string, string>, response: Response): ReadonlyMap<string, string> => {
+		const updates = response.headers.getSetCookie().map((header) => parseSetCookie(header));
+		const latest = updates.filter(
+			(update, index) => updates.findLastIndex((other) => other.name === update.name) === index,
+		);
+		const kept = [...jar].filter(([name]) => latest.every((update) => update.name !== name));
+		const added = latest.filter((update) => !update.isExpired).map((update) => [update.name, update.value] as const);
+		return new Map([...kept, ...added]);
+	};
+
+	const cookieHeader = (jar: ReadonlyMap<string, string>): string =>
+		[...jar].map(([name, value]) => `${name}=${value}`).join("; ");
+
+	/**
+	 * A fake GitHub. The authorization code is `github-code:<login>`, and the access token
+	 * it is exchanged for reads back as that account.
+	 */
+	const fakeGithub: Fetch = (url, init) => Promise.resolve(fakeGithubResponse(url, init));
+
+	/** What the fake GitHub answers to one request. */
+	const fakeGithubResponse = (url: string, init?: RequestInit): Response => {
+		if (url === "https://github.com/login/oauth/access_token") {
+			const body = new URLSearchParams(init?.body as URLSearchParams | undefined);
+			expect(body.get("code_verifier")).toBeTruthy();
+			const code = body.get("code") ?? "";
+			return Response.json(
+				code.startsWith("github-code:")
+					? { access_token: `token:${code.slice("github-code:".length)}`, token_type: "bearer" }
+					: { error: "bad_verification_code" },
+			);
 		}
-		return provider;
+		if (url === "https://api.github.com/user") {
+			const login = new Headers(init?.headers).get("Authorization")?.replace("Bearer token:", "");
+			return Response.json({ login, name: "The Octocat" });
+		}
+		return new Response("not found", { status: 404 });
+	};
+
+	const setup = (options: { readonly adminMcp?: boolean } = {}) => {
+		const log = { warn: vi.fn(), error: vi.fn() };
+		const resolved = resolveConfig<TestEnv>({
+			name: "Test MCP",
+			description: "A server for tests",
+			tools: [whoami, greet, fail],
+			...options,
+		});
+		if (!resolved.ok) {
+			return expect.unreachable(resolved.error);
+		}
+		const worker = buildWorker(resolved.value, { ...runtimeEffects, fetch: fakeGithub, log });
+		return { worker, env: makeEnv(), log };
+	};
+
+	async function pkcePair() {
+		const verifier = `${crypto.randomUUID()}${crypto.randomUUID()}`;
+		const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+		const challenge = btoa(String.fromCodePoint(...new Uint8Array(digest)))
+			.replaceAll('+', "-")
+			.replaceAll('/', "_")
+			.replace(/=+$/, "");
+		return { verifier, challenge };
 	}
 
-	return {
-		fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-			try {
-				allowlistOf(env);
-			} catch (error) {
-				if (!(error instanceof PersonalMcpConfigError)) throw error;
-				console.error(error.message);
-				return Promise.resolve(
-					new Response(`The server is not configured: ${ALLOWLIST_VARIABLE} is missing or invalid. Check its logs.`, {
-						status: 500,
-						headers: { "Content-Type": "text/plain; charset=utf-8" },
-					}),
-				);
-			}
-			const resource = (env as unknown as PersonalMcpEnv).MCP_RESOURCE || new URL(MCP_PATH, request.url).href;
-			return providerFor(resource).fetch(request, env, ctx);
-		},
+	type Worker = PersonalMcpWorker<TestEnv>;
+
+	/** Runs the whole sign-in flow and returns the redirect back to the MCP client (or the denial page). */
+	async function signIn(worker: Worker, env: TestEnv, login: string) {
+		const call = (request: Request) => worker.fetch(request, env, makeCtx());
+
+		const registration = await call(
+			new Request(`${ORIGIN}/register`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					client_name: "Test Client",
+					redirect_uris: [CLIENT_REDIRECT],
+					token_endpoint_auth_method: "none",
+				}),
+			}),
+		);
+		expect(registration.status).toBe(201);
+		const { client_id: clientId } = await registration.json<{ client_id: string }>();
+
+		const pkce = await pkcePair();
+		const authorizeQuery = new URLSearchParams({
+			response_type: "code",
+			client_id: clientId,
+			redirect_uri: CLIENT_REDIRECT,
+			state: "client-state",
+			code_challenge: pkce.challenge,
+			code_challenge_method: "S256",
+			resource: RESOURCE,
+		});
+
+		const consent = await call(new Request(`${ORIGIN}/authorize?${authorizeQuery.toString()}`));
+		expect(consent.status).toBe(200);
+		const consentJar = storeCookies(new Map(), consent);
+		const html = await consent.text();
+		expect(html).toContain("Test Client");
+		expect(html).toContain("localhost");
+		const handle = /name="handle" value="([^"]+)"/.exec(html)?.[1];
+		expect(handle).toBeTruthy();
+
+		const approve = await call(
+			new Request(`${ORIGIN}/authorize`, {
+				method: "POST",
+				headers: { Cookie: cookieHeader(consentJar), "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({ handle: handle ?? "", decision: "approve" }),
+			}),
+		);
+		expect(approve.status).toBe(302);
+		const jar = storeCookies(consentJar, approve);
+		const githubUrl = new URL(approve.headers.get("Location") ?? "");
+		expect(githubUrl.origin + githubUrl.pathname).toBe("https://github.com/login/oauth/authorize");
+		expect(githubUrl.searchParams.get("client_id")).toBe("github-client-id");
+		expect(githubUrl.searchParams.get("redirect_uri")).toBe(`${ORIGIN}/callback`);
+		expect(githubUrl.searchParams.get("code_challenge_method")).toBe("S256");
+
+		const callbackQuery = new URLSearchParams({
+			code: `github-code:${login}`,
+			state: githubUrl.searchParams.get("state") ?? "",
+		});
+		const callback = await call(
+			new Request(`${ORIGIN}/callback?${callbackQuery.toString()}`, { headers: { Cookie: cookieHeader(jar) } }),
+		);
+		return { callback, clientId, verifier: pkce.verifier };
+	}
+
+	/** Exchanges the authorization code in the redirect back to the client for an access token. */
+	async function exchangeCode(
+		worker: Worker,
+		env: TestEnv,
+		grant: { readonly redirect: string; readonly clientId: string; readonly verifier: string },
+	) {
+		const { redirect, clientId, verifier } = grant;
+		const code = new URL(redirect).searchParams.get("code") ?? "";
+		const response = await worker.fetch(
+			new Request(`${ORIGIN}/token`, {
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams({
+					grant_type: "authorization_code",
+					code,
+					redirect_uri: CLIENT_REDIRECT,
+					client_id: clientId,
+					code_verifier: verifier,
+					resource: RESOURCE,
+				}),
+			}),
+			env,
+			makeCtx(),
+		);
+		expect(response.status).toBe(200);
+		const { access_token: accessToken } = await response.json<{ access_token: string }>();
+		return accessToken;
+	}
+
+	/** Returns a function that sends one JSON-RPC request to the MCP endpoint with the given access token. */
+	const mcp = (worker: Worker, env: TestEnv, token: string) => async (id: number, method: string, params: unknown, url = RESOURCE) => {
+		const response = await worker.fetch(
+			new Request(url, {
+				method: "POST",
+				headers: {
+					Host: new URL(ORIGIN).host,
+					Authorization: `Bearer ${token}`,
+					Accept: "application/json, text/event-stream",
+					"Content-Type": "application/json",
+					"MCP-Protocol-Version": "2025-06-18",
+				},
+				body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+			}),
+			env,
+			makeCtx(),
+		);
+		const text = await response.text();
+		return { status: response.status, text, json: readRpcResponse(text, response, id) };
 	};
+
+	/** Finds the JSON-RPC response with the given id in a JSON or event-stream body. */
+	const readRpcResponse = (text: string, response: Response, id: number): RpcResponse => {
+		if (response.headers.get("Content-Type")?.includes("text/event-stream")) {
+			const messages = text
+				.split("\n")
+				.filter((line) => line.startsWith("data:"))
+				.map((line) => JSON.parse(line.slice(5)) as RpcResponse);
+			return messages.find((message) => message.id === id) ?? {};
+		}
+		return text.startsWith("{") ? (JSON.parse(text) as RpcResponse) : {};
+	};
+
+	describe("buildWorker", () => {
+		it("answers unauthenticated MCP requests with 401 and points to the resource metadata", async () => {
+			const { worker, env } = setup();
+			const response = await worker.fetch(new Request(RESOURCE, { method: "POST" }), env, makeCtx());
+			expect(response.status).toBe(401);
+			expect(response.headers.get("WWW-Authenticate")).toContain(
+				`resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`,
+			);
+		});
+
+		it("publishes OAuth metadata", async () => {
+			const { worker, env } = setup();
+			const resource = await worker.fetch(
+				new Request(`${ORIGIN}/.well-known/oauth-protected-resource/mcp`),
+				env,
+				makeCtx(),
+			);
+			expect(resource.status).toBe(200);
+			expect(await resource.json()).toMatchObject({ resource: RESOURCE, authorization_servers: [ORIGIN] });
+
+			const server = await worker.fetch(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`), env, makeCtx());
+			expect(server.status).toBe(200);
+			expect(await server.json()).toMatchObject({
+				issuer: ORIGIN,
+				authorization_endpoint: `${ORIGIN}/authorize`,
+				token_endpoint: `${ORIGIN}/token`,
+				registration_endpoint: `${ORIGIN}/register`,
+			});
+		});
+
+		it("signs in an allowed account and serves its tools", async () => {
+			const { worker, env } = setup();
+			const { callback, clientId, verifier } = await signIn(worker, env, "OctoCat");
+			expect(callback.status).toBe(302);
+			const redirect = callback.headers.get("Location") ?? "";
+			expect(redirect.startsWith(`${CLIENT_REDIRECT}?`)).toBe(true);
+			expect(new URL(redirect).searchParams.get("state")).toBe("client-state");
+
+			const token = await exchangeCode(worker, env, { redirect: redirect, clientId, verifier });
+
+			const init = await mcp(worker, env, token)(1, "initialize", {
+				protocolVersion: "2025-06-18",
+				capabilities: {},
+				clientInfo: { name: "test", version: "1.0.0" },
+			});
+			expect(init.status).toBe(200);
+			expect(init.json.result?.serverInfo?.name).toBe("Test MCP");
+
+			const list = await mcp(worker, env, token)(2, "tools/list", {});
+			expect(toolNames(list)).toEqual(["fail", "greet", "whoami"]);
+
+			const me = await mcp(worker, env, token)(3, "tools/call", { name: "whoami", arguments: {} });
+			expect(JSON.parse(textOf(me))).toEqual({ login: "OctoCat", name: "The Octocat" });
+
+			const hello = await mcp(worker, env, token)(4, "tools/call", { name: "greet", arguments: { name: "Mona" } });
+			expect(textOf(hello)).toBe("Hello, Mona! (from OctoCat)");
+
+			const failing = await mcp(worker, env, token)(6, "tools/call", { name: "fail", arguments: {} });
+			expect(failing.json.result?.isError).toBe(true);
+
+			const invalid = await mcp(worker, env, token)(5, "tools/call", { name: "greet", arguments: {} });
+			expect(invalid.json.result?.isError ?? Boolean(invalid.json.error)).toBe(true);
+		});
+
+		it("refuses an account that is not on the allowlist", async () => {
+			const { worker, env, log } = setup();
+			const { callback } = await signIn(worker, env, "intruder");
+			expect(callback.status).toBe(403);
+			expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("intruder"));
+			expect(callback.headers.get("Location")).toBeNull();
+			expect(await callback.text()).toContain("is not allowed to use this server");
+		});
+
+		it("stops accepting tokens once the account is removed from the allowlist", async () => {
+			const { worker, env } = setup();
+			const { callback, clientId, verifier } = await signIn(worker, env, "octocat");
+			const token = await exchangeCode(worker, env, { redirect: callback.headers.get("Location") ?? "", clientId, verifier });
+
+			const removed = { ...env, ALLOWED_GITHUB_USERS: "someone-else, another" };
+			const response = await mcp(worker, removed, token)(1, "tools/list", {});
+			expect(response.status).toBe(403);
+
+			const restored = { ...env, ALLOWED_GITHUB_USERS: "someone-else,OCTOCAT" };
+			const allowedAgain = await mcp(worker, restored, token)(2, "tools/list", {});
+			expect(allowedAgain.status).toBe(200);
+		});
+
+		it("sends the user back to the client when they deny access", async () => {
+			const { worker, env } = setup();
+			const call = (request: Request) => worker.fetch(request, env, makeCtx());
+			const registration = await call(
+				new Request(`${ORIGIN}/register`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({ redirect_uris: [CLIENT_REDIRECT], token_endpoint_auth_method: "none" }),
+				}),
+			);
+			const { client_id: clientId } = await registration.json<{ client_id: string }>();
+			const pkce = await pkcePair();
+			const query = new URLSearchParams({
+				response_type: "code",
+				client_id: clientId,
+				redirect_uri: CLIENT_REDIRECT,
+				state: "s",
+				code_challenge: pkce.challenge,
+				code_challenge_method: "S256",
+			});
+			const consent = await call(new Request(`${ORIGIN}/authorize?${query.toString()}`));
+			const jar = storeCookies(new Map(), consent);
+			const consentPage = await consent.text();
+			const handle = /name="handle" value="([^"]+)"/.exec(consentPage)?.[1] ?? "";
+			const deny = await call(
+				new Request(`${ORIGIN}/authorize`, {
+					method: "POST",
+					headers: { Cookie: cookieHeader(jar), "Content-Type": "application/x-www-form-urlencoded" },
+					body: new URLSearchParams({ handle, decision: "deny" }),
+				}),
+			);
+			expect(deny.status).toBe(302);
+			const location = new URL(deny.headers.get("Location") ?? "");
+			expect(location.searchParams.get("error")).toBe("access_denied");
+		});
+
+		it("rejects an approval posted without the browser binding cookie", async () => {
+			const { worker, env } = setup();
+			const response = await worker.fetch(
+				new Request(`${ORIGIN}/authorize`, {
+					method: "POST",
+					headers: { "Content-Type": "application/x-www-form-urlencoded" },
+					body: new URLSearchParams({ handle: "forged", decision: "approve" }),
+				}),
+				env,
+				makeCtx(),
+			);
+			expect(response.status).toBe(400);
+			expect(response.headers.get("Location")).toBeNull();
+		});
+
+		it("rejects a COOKIE_ENCRYPTION_KEY shorter than 32 characters", async () => {
+			const { worker, log } = setup();
+			const response = await worker.fetch(
+				new Request(`${ORIGIN}/authorize?response_type=code&client_id=x`),
+				makeEnv({ COOKIE_ENCRYPTION_KEY: "short" }),
+				makeCtx(),
+			);
+			expect(response.status).toBe(500);
+			expect(log.error).toHaveBeenCalledWith(expect.stringContaining("at least 32 characters"));
+		});
+
+		it("uses MCP_RESOURCE as the resource when it is set", async () => {
+			const { worker } = setup();
+			const response = await worker.fetch(
+				new Request("https://mcp.example.com/.well-known/oauth-protected-resource/mcp"),
+				makeEnv({ MCP_RESOURCE: "https://mcp.example.com/mcp" }),
+				makeCtx(),
+			);
+			expect(await response.json()).toMatchObject({ resource: "https://mcp.example.com/mcp" });
+		});
+
+		it("shows an error page for a malformed authorization request", async () => {
+			const { worker, env } = setup();
+			const response = await worker.fetch(new Request(`${ORIGIN}/authorize?client_id=unknown`), env, makeCtx());
+			expect(response.status).toBe(400);
+			expect(response.headers.get("Content-Type")).toContain("text/html");
+			expect(response.headers.get("Location")).toBeNull();
+		});
+
+		it("refuses every request while ALLOWED_GITHUB_USERS is missing or empty", async () => {
+			const { worker, log } = setup();
+			await Promise.all(
+				[undefined, "", " ,, "].map(async (value) => {
+					const response = await worker.fetch(
+						new Request(`${ORIGIN}/.well-known/oauth-authorization-server`),
+						makeEnv({ ALLOWED_GITHUB_USERS: value }),
+						makeCtx(),
+					);
+					expect(response.status, String(value)).toBe(500);
+					expect(await response.text()).toContain("ALLOWED_GITHUB_USERS");
+				}),
+			);
+			expect(log.error).toHaveBeenCalledWith(expect.stringContaining("ALLOWED_GITHUB_USERS"));
+		});
+
+		it("accepts allowlist entries with spaces and any case", async () => {
+			const { worker, env } = setup();
+			const { callback } = await signIn(worker, { ...env, ALLOWED_GITHUB_USERS: " monalisa ,  OCTOCAT ," }, "OctoCat");
+			expect(callback.status).toBe(302);
+		});
+
+		it("reports missing secrets without starting the sign-in", async () => {
+			const { worker, log } = setup();
+			const response = await worker.fetch(
+				new Request(`${ORIGIN}/authorize?response_type=code&client_id=x`),
+				makeEnv({ GITHUB_CLIENT_SECRET: undefined }),
+				makeCtx(),
+			);
+			expect(response.status).toBe(500);
+			expect(log.error).toHaveBeenCalledWith(expect.stringContaining("GITHUB_CLIENT_SECRET"));
+		});
+	});
+
+	/** Signs in as `octocat` with a new client and returns the client and its access token. */
+	const connectClient = async (worker: Worker, env: TestEnv) => {
+		const { callback, clientId, verifier } = await signIn(worker, env, "octocat");
+		const token = await exchangeCode(worker, env, { redirect: callback.headers.get("Location") ?? "", clientId, verifier });
+		return { clientId, token };
+	};
+
+	/** The names of the tools in a `tools/list` response, sorted. */
+	const toolNames = (message: { readonly json: RpcResponse }) =>
+		(message.json.result?.tools ?? []).map((tool) => tool.name).toSorted((a, b) => a.localeCompare(b));
+
+	/** The text of the first content item of a tool result. */
+	const textOf = (message: { readonly json: RpcResponse }) => message.json.result?.content?.[0]?.text ?? "";
+
+	/** Starts a server with an invalid configuration. */
+	const attempt = () => createPersonalMcp({ name: "", tools: [whoami] });
+
+	describe("admin MCP", () => {
+		const ADMIN = `${ORIGIN}/mcp/admin`;
+		const ADMIN_TOOLS = ["list_clients", "rate_limit_status", "recent_tool_calls", "revoke_client"];
+
+		it("serves only the admin tools at /mcp/admin, and none of them at /mcp", async () => {
+			const { worker, env } = setup();
+			const { token } = await connectClient(worker, env);
+			const admin = await mcp(worker, env, token)(1, "tools/list", {}, ADMIN);
+			expect(admin.status).toBe(200);
+			expect(toolNames(admin)).toEqual(ADMIN_TOOLS);
+			const user = await mcp(worker, env, token)(2, "tools/list", {});
+			expect(toolNames(user)).toEqual(["fail", "greet", "whoami"]);
+		});
+
+		it("requires a token", async () => {
+			const { worker, env } = setup();
+			const response = await worker.fetch(new Request(ADMIN, { method: "POST" }), env, makeCtx());
+			expect(response.status).toBe(401);
+		});
+
+		it("revokes another client, whose token then gets 401, and refuses to revoke the calling client", async () => {
+			const { worker, env } = setup();
+			const admin = await connectClient(worker, env);
+			const other = await connectClient(worker, env);
+			const before = await mcp(worker, env, other.token)(1, "tools/list", {});
+			expect(before.status).toBe(200);
+
+			const listed = await mcp(worker, env, admin.token)(2, "tools/call", { name: "list_clients", arguments: {} }, ADMIN);
+			const clients = JSON.parse(textOf(listed)) as { clientId: string; current: boolean }[];
+			expect(clients).toHaveLength(2);
+			expect(Object.fromEntries(clients.map((client) => [client.clientId, client.current]))).toEqual({
+				[admin.clientId]: true,
+				[other.clientId]: false,
+			});
+
+			const self = await mcp(worker, env, admin.token)(3, "tools/call", { name: "revoke_client", arguments: { client_id: admin.clientId } }, ADMIN);
+			expect(self.json.result?.isError).toBe(true);
+
+			const revoked = await mcp(worker, env, admin.token)(4, "tools/call", { name: "revoke_client", arguments: { client_id: other.clientId } }, ADMIN);
+			expect(textOf(revoked)).toContain(`Revoked client ${other.clientId}`);
+			const afterRevoke = await mcp(worker, env, other.token)(5, "tools/list", {});
+			expect(afterRevoke.status).toBe(401);
+			const caller = await mcp(worker, env, admin.token)(6, "tools/list", {});
+			expect(caller.status).toBe(200);
+		});
+
+		it("is not served when adminMcp is false", async () => {
+			const { worker, env } = setup({ adminMcp: false });
+			const { token } = await connectClient(worker, env);
+			const response = await mcp(worker, env, token)(1, "tools/list", {}, ADMIN);
+			expect(response.status).toBe(404);
+		});
+	});
+
+	describe("readSecrets", () => {
+		it("returns the secrets or names the missing ones", () => {
+			const env = makeEnv();
+			expect(readSecrets(env)).toEqual({
+				ok: true,
+				value: { githubClientId: "github-client-id", githubClientSecret: "github-client-secret", cookieEncryptionKey: "k".repeat(32) },
+			});
+			expect(readSecrets({ ...env, GITHUB_CLIENT_ID: "", COOKIE_ENCRYPTION_KEY: undefined })).toEqual({
+				ok: false,
+				error: "[personal-mcp] Missing secret(s): GITHUB_CLIENT_ID, COOKIE_ENCRYPTION_KEY",
+			});
+		});
+	});
+
+	describe("resourceFor", () => {
+		it("uses MCP_RESOURCE or the request origin", () => {
+			const request = new Request("https://a.example.com/x?y=1");
+			expect(resourceFor(request, {})).toBe("https://a.example.com/mcp");
+			expect(resourceFor(request, { MCP_RESOURCE: "https://b.example.com/mcp" })).toBe("https://b.example.com/mcp");
+		});
+	});
+
+	describe("createPersonalMcp", () => {
+		// In Node, `cloudflare:workers` is the stub in test/support, whose `env` the tests may change.
+		const stubEnv = runtimeEnv as unknown as Record<string, unknown>;
+		const withAllowlist = <T>(value: unknown, run: () => T): T => {
+			const previous = stubEnv.ALLOWED_GITHUB_USERS;
+			stubEnv.ALLOWED_GITHUB_USERS = value;
+			try {
+				return run();
+			} finally {
+				stubEnv.ALLOWED_GITHUB_USERS = previous;
+			}
+		};
+		const startWith = (allowlist: unknown) => () =>
+			withAllowlist(allowlist, () => createPersonalMcp({ name: "x", tools: [whoami] }));
+
+		it("refuses to start when ALLOWED_GITHUB_USERS is missing, empty or has no username", () => {
+			expect(startWith(undefined)).toThrow(/ALLOWED_GITHUB_USERS/);
+			expect(startWith("")).toThrow(/ALLOWED_GITHUB_USERS/);
+			expect(startWith(" , ")).toThrow(/ALLOWED_GITHUB_USERS/);
+		});
+
+		it("refuses to start with an invalid configuration", () => {
+			expect(attempt).toThrow(/`name` is required/);
+			expect(() => {
+				attempt();
+			}).toSatisfy(() => {
+				try {
+					attempt();
+					return false;
+				} catch (error) {
+					return isPersonalMcpConfigError(error);
+				}
+			});
+		});
+
+		it("starts when ALLOWED_GITHUB_USERS lists a username", () => {
+			const worker = startWith("octocat")();
+			expect(typeof worker.fetch).toBe("function");
+		});
+	});
+
+	describe("routes", () => {
+		const connect = defineTool<undefined, TestEnv>({
+			name: "connect",
+			description: "Returns a link to connect a service.",
+			effect: "read",
+			run: async (_input, { link }) => link("/oauth/service/start", { scope: "read" }),
+		});
+		const start = defineRoute<TestEnv>({
+			method: "GET",
+			path: "/oauth/service/start",
+			handler: ({ user, request }) =>
+				Response.json({ login: user?.login, scope: new URL(request.url).searchParams.get("scope") }),
+		});
+		const build = (routes: readonly RouteDefinition<TestEnv>[]) => {
+			const resolved = resolveConfig<TestEnv>({ name: "Test MCP", tools: [connect], routes });
+			const log = { warn: vi.fn(), error: vi.fn() };
+			return resolved.ok
+				? buildWorker(resolved.value, { ...runtimeEffects, fetch: fakeGithub, log })
+				: expect.unreachable(resolved.error);
+		};
+
+		it("serves a route to the signed-in user who opens a link from a tool", async () => {
+			const worker = build([start]);
+			const env = makeEnv();
+			const { callback, clientId, verifier } = await signIn(worker, env, "octocat");
+			const token = await exchangeCode(worker, env, { redirect: callback.headers.get("Location") ?? "", clientId, verifier });
+			const result = await mcp(worker, env, token)(1, "tools/call", { name: "connect", arguments: {} });
+			const link = textOf(result);
+			expect(link.startsWith(`${ORIGIN}/oauth/service/start?scope=read&link=`)).toBe(true);
+
+			const response = await worker.fetch(new Request(link), env, makeCtx());
+			expect(await response.json()).toEqual({ login: "octocat", scope: "read" });
+			const without = await worker.fetch(new Request(`${ORIGIN}/oauth/service/start`), env, makeCtx());
+			expect(without.status).toBe(403);
+		});
+
+		it("needs the secrets to check links", async () => {
+			const response = await build([start]).fetch(
+				new Request(`${ORIGIN}/oauth/service/start`),
+				makeEnv({ COOKIE_ENCRYPTION_KEY: undefined }),
+				makeCtx(),
+			);
+			expect(response.status).toBe(500);
+		});
+
+		it("refuses to start when a route overlaps the server's paths", () => {
+			expect(() => createPersonalMcp({ name: "x", tools: [whoami], routes: [{ ...start, path: "/callback" }] as never })).toThrow(
+				/overlaps a path the server uses/,
+			);
+		});
+	});
 }
