@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fillVersions, isUsableTarget, scaffold, TEMPLATE_DIR } from "../src/scaffold.js";
+import { devVars, fillVersions, isUsableTarget, scaffold, TEMPLATE_DIR } from "../src/scaffold.js";
 
 const ownPackage = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
 	version: string;
@@ -54,6 +54,13 @@ describe("fillVersions", () => {
 	});
 });
 
+describe("devVars", () => {
+	it("fills ALLOWED_GITHUB_USERS and keeps the other lines", () => {
+		const example = "# Copy to .dev.vars for local development.\n# note\nALLOWED_GITHUB_USERS=\nGITHUB_CLIENT_ID=\n";
+		expect(devVars(example, ["octocat", "monalisa"])).toBe("# note\nALLOWED_GITHUB_USERS=octocat,monalisa\nGITHUB_CLIENT_ID=\n");
+	});
+});
+
 describe("isUsableTarget", () => {
 	it("accepts a missing or empty directory and refuses a non-empty one", async () => {
 		expect(await isUsableTarget(path.join(root, "missing"))).toBe(true);
@@ -68,6 +75,7 @@ describe("scaffold", () => {
 	it("writes the expected files", async () => {
 		const dir = await generate();
 		expect(await listFiles(dir)).toEqual([
+			".dev.vars",
 			".dev.vars.example",
 			".gitignore",
 			"README.md",
@@ -87,11 +95,12 @@ describe("scaffold", () => {
 		}
 	});
 
-	it("puts the name and allowlist into the code and config", async () => {
+	it("puts the name into the code and config and keeps the allowlist out of them", async () => {
 		const dir = await generate("notes-mcp", ["octocat"]);
 		const index = await readFile(path.join(dir, "src/index.ts"), "utf8");
 		expect(index).toContain('name: "notes-mcp"');
-		expect(index).toContain('allowlist: ["octocat"]');
+		expect(index).not.toContain("allowlist:");
+		expect(index).not.toContain('"octocat"');
 		expect(index).toContain("tools: [whoami]");
 		const wrangler = await readFile(path.join(dir, "wrangler.jsonc"), "utf8");
 		expect(wrangler).toContain('"name": "notes-mcp"');
@@ -99,6 +108,9 @@ describe("scaffold", () => {
 		expect(wrangler).toContain("nodejs_compat");
 		expect(wrangler).toContain("global_fetch_strictly_public");
 		expect(wrangler).not.toMatch(/"id":/);
+		expect(wrangler).not.toContain("octocat");
+		expect(wrangler).not.toMatch(/"vars"/);
+		expect(wrangler).toMatch(/"required": \[[^\]]*"ALLOWED_GITHUB_USERS"/);
 	});
 
 	it("pins dependencies to the versions this package was released with", async () => {
@@ -114,9 +126,14 @@ describe("scaffold", () => {
 		expect(pkg.scripts).toMatchObject({ dev: "wrangler dev", deploy: "wrangler deploy", test: "vitest run" });
 	});
 
-	it("ignores local secrets and never writes them", async () => {
+	it("writes the allowlist to .dev.vars, which git ignores", async () => {
 		const dir = await generate();
-		expect(existsSync(path.join(dir, ".dev.vars"))).toBe(false);
+		const vars = await readFile(path.join(dir, ".dev.vars"), "utf8");
+		expect(vars).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
+		expect(vars).toMatch(/^GITHUB_CLIENT_ID=$/m);
+		expect(vars).toMatch(/^GITHUB_CLIENT_SECRET=$/m);
+		expect(vars).toMatch(/^COOKIE_ENCRYPTION_KEY=$/m);
+		expect(vars).not.toContain("Copy to .dev.vars");
 		expect(existsSync(path.join(dir, "_gitignore"))).toBe(false);
 		const gitignore = await readFile(path.join(dir, ".gitignore"), "utf8");
 		expect(gitignore).toContain(".dev.vars");

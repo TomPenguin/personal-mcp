@@ -1,7 +1,7 @@
 import { createExecutionContext, env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPersonalMcp, whoami } from "../src/index.js";
+import mcpWorker from "./worker.js";
 
 const ORIGIN = "http://localhost:8788";
 const RESOURCE = `${ORIGIN}/mcp`;
@@ -381,9 +381,30 @@ describe("MCP endpoint", () => {
 
 	it("stops serving an account once it is removed from the allowlist", async () => {
 		const token = await issueToken();
-		const redeployed = createPersonalMcp({ name: "API Test MCP", allowlist: ["someone-else"], tools: [whoami] });
-		const response = await redeployed.fetch(mcpRequest(token, 1, "tools/list", {}), env, createExecutionContext());
+		const removed = { ...env, ALLOWED_GITHUB_USERS: "monalisa" };
+		const response = await mcpWorker.fetch(mcpRequest(token, 1, "tools/list", {}), removed, createExecutionContext());
 		expect(response.status).toBe(403);
 		expect(await response.json()).toMatchObject({ error: "access_denied" });
+
+		const restored = { ...env, ALLOWED_GITHUB_USERS: "OCTOCAT" };
+		const again = await mcpWorker.fetch(mcpRequest(token, 2, "tools/list", {}), restored, createExecutionContext());
+		expect(again.status).toBe(200);
+	});
+
+	it("refuses every request while ALLOWED_GITHUB_USERS is empty", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const token = await issueToken();
+		for (const value of ["", " , "]) {
+			const broken = { ...env, ALLOWED_GITHUB_USERS: value };
+			const mcpResponse = await mcpWorker.fetch(mcpRequest(token, 1, "tools/list", {}), broken, createExecutionContext());
+			expect(mcpResponse.status).toBe(500);
+			const metadata = await mcpWorker.fetch(
+				new Request(`${ORIGIN}/.well-known/oauth-authorization-server`),
+				broken,
+				createExecutionContext(),
+			);
+			expect(metadata.status).toBe(500);
+			expect(await metadata.text()).toContain("ALLOWED_GITHUB_USERS");
+		}
 	});
 });

@@ -60,8 +60,10 @@ describe("run", () => {
 
 		const dir = path.join(cwd, "my-server");
 		const index = await readFile(path.join(dir, "src/index.ts"), "utf8");
-		expect(index).toContain('allowlist: ["octocat","monalisa"]');
 		expect(index).not.toContain("{{");
+		expect(text).toMatch(/pnpm exec wrangler secret put ALLOWED_GITHUB_USERS/);
+		const vars = await readFile(path.join(dir, ".dev.vars"), "utf8");
+		expect(vars).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
 		const wrangler = await readFile(path.join(dir, "wrangler.jsonc"), "utf8");
 		expect(wrangler).toContain('"name": "my-server"');
 		expect(wrangler).toContain('"binding": "OAUTH_KV"');
@@ -72,7 +74,8 @@ describe("run", () => {
 		expect(pkg.dependencies["personal-mcp"]).toMatch(/^\^\d+\.\d+\.\d+$/);
 		expect(existsSync(path.join(dir, ".gitignore"))).toBe(true);
 		expect(existsSync(path.join(dir, "_gitignore"))).toBe(false);
-		expect(existsSync(path.join(dir, ".dev.vars"))).toBe(false);
+		const gitignore = await readFile(path.join(dir, ".gitignore"), "utf8");
+		expect(gitignore.split("\n")).toContain(".dev.vars");
 	});
 
 	it("uses defaults for empty answers and re-asks invalid Worker names", async () => {
@@ -96,8 +99,8 @@ describe("run", () => {
 	it("de-duplicates usernames and accepts spaces as separators", async () => {
 		const { code } = await runWith(["dedupe", "", "octocat octocat  monalisa"]);
 		expect(code).toBe(0);
-		const index = await readFile(path.join(cwd, "dedupe", "src/index.ts"), "utf8");
-		expect(index).toContain('allowlist: ["octocat","monalisa"]');
+		const vars = await readFile(path.join(cwd, "dedupe", ".dev.vars"), "utf8");
+		expect(vars).toMatch(/^ALLOWED_GITHUB_USERS=octocat,monalisa$/m);
 	});
 
 	it("prints npm commands when started with npm", async () => {

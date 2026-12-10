@@ -11,6 +11,5 @@ export const greet = defineTool({
 export default createPersonalMcp({
 	name: "API Test MCP",
 	description: "Server used by the API tests",
-	allowlist: ["octocat"],
 	tools: [whoami, greet],
 });

@@ -5,7 +5,7 @@ Put your own MCP server on Cloudflare Workers, reachable only by the GitHub acco
 `personal-mcp` provides the parts every personal MCP server needs:
 
 - **GitHub sign-in** through your own GitHub OAuth app
-- **An allowlist** of GitHub usernames. The server does not start without one, and it is checked again on every request.
+- **An allowlist** of GitHub usernames in the `ALLOWED_GITHUB_USERS` secret. The server does not start without one, and it is checked again on every request.
 - **An approval page** shown before a new MCP client can connect
 - **The MCP endpoint** at `/mcp`, with OAuth 2.1 for MCP clients
 
@@ -22,7 +22,7 @@ You write the tools.
 npm create personal-mcp@latest
 ```
 
-It asks for a project name and the GitHub usernames allowed to connect, then prints the commands for local development and deployment, and a checklist for production. It does not deploy anything.
+It asks for a project name and the GitHub usernames allowed to connect, writes the usernames to `.dev.vars` for local development, then prints the commands for local development and deployment, and a checklist for production. It does not deploy anything.
 
 ## Write the server
 
@@ -43,10 +43,27 @@ const addNote = defineTool({
 
 export default createPersonalMcp({
 	name: "my-mcp",
-	allowlist: ["your-github-username"],
 	tools: [whoami, addNote],
 });
 ```
+
+### Choose who can connect
+
+`ALLOWED_GITHUB_USERS` lists the GitHub usernames allowed to connect, separated by commas. Spaces and case do not matter.
+
+```sh
+# .dev.vars, for local development
+ALLOWED_GITHUB_USERS=octocat, monalisa
+```
+
+In production, store it as a secret:
+
+```sh
+npx wrangler secret put ALLOWED_GITHUB_USERS
+# enter: octocat,monalisa
+```
+
+The server refuses every request while the value is missing, empty or contains something that is not a GitHub username. It reads the value on every request, so removing a name cuts that account off at once, even with tokens issued earlier.
 
 ### Tools
 
@@ -83,7 +100,6 @@ For local development, put the same name in `.dev.vars`.
 | Option | Required | Description |
 | --- | --- | --- |
 | `name` | yes | Server name shown to MCP clients and on the approval page |
-| `allowlist` | yes | GitHub usernames allowed to connect. Case-insensitive. |
 | `tools` | yes | Tools created with `defineTool` |
 | `description` | no | One line shown on the approval page |
 | `version` | no | Version reported to MCP clients. Defaults to `0.0.0`. |
@@ -93,6 +109,7 @@ The Worker needs these bindings and secrets:
 | Name | Kind | Description |
 | --- | --- | --- |
 | `OAUTH_KV` | KV namespace | Stores OAuth clients, grants and tokens |
+| `ALLOWED_GITHUB_USERS` | secret | Comma-separated GitHub usernames allowed to connect |
 | `GITHUB_CLIENT_ID` | secret | From your GitHub OAuth app |
 | `GITHUB_CLIENT_SECRET` | secret | From your GitHub OAuth app |
 | `COOKIE_ENCRYPTION_KEY` | secret | At least 32 random characters, for example `openssl rand -hex 32` |
@@ -117,12 +134,14 @@ Approvals are remembered in the browser for 30 days per client.
 
 ## Before production
 
-- The allowlist lists only accounts you control. If you rename a GitHub account, update the allowlist: someone else can take the old name.
+- `ALLOWED_GITHUB_USERS` lists only accounts you control. If you rename a GitHub account, update it: someone else can take the old name.
+- Your Cloudflare and GitHub accounts use two-factor authentication.
+- Cloudflare API tokens you create have only the permissions they need.
 - Production uses its own GitHub OAuth app with an `https` callback URL.
 - `COOKIE_ENCRYPTION_KEY` in production is a new random value set with `wrangler secret put`.
 - `.dev.vars` is not committed. API keys for tools are secrets, not code.
-- Every tool is safe for anyone on the allowlist to run. Treat tool input from the model as untrusted.
-- To cut off an account, remove it from the allowlist and deploy again. Its tokens stop working at once.
+- Every tool is safe for anyone in `ALLOWED_GITHUB_USERS` to run. Treat tool input from the model as untrusted.
+- To cut off an account, remove it with `wrangler secret put ALLOWED_GITHUB_USERS`. Its tokens stop working at once.
 
 ## Development
 

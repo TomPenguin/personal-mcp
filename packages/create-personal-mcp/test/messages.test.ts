@@ -32,19 +32,21 @@ describe("nextSteps", () => {
 });
 
 describe("SECURITY_CHECKLIST", () => {
-	it("covers the allowlist, OAuth apps, secrets, tools and revocation", () => {
+	it("covers the allowlist, OAuth apps, secrets, account security, tools and revocation", () => {
 		for (const topic of [
-			"allowlist",
+			"ALLOWED_GITHUB_USERS",
+			"two-factor authentication",
+			"Cloudflare API tokens",
 			"own GitHub OAuth app",
 			"COOKIE_ENCRYPTION_KEY",
 			".dev.vars is not committed",
 			"wrangler secret put",
 			"untrusted",
 			"approval page",
-			"deploy again",
+			"Its tokens stop working",
 		]) {
 			expect(SECURITY_CHECKLIST).toContain(topic);
 		}
-		expect(SECURITY_CHECKLIST.match(/\[ \]/g)).toHaveLength(7);
+		expect(SECURITY_CHECKLIST.match(/\[ \]/g)).toHaveLength(9);
 	});
 });
