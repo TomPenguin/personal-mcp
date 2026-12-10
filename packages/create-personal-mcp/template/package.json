@@ -1,0 +1,19 @@
+{
+  "name": "{{WORKER_NAME}}",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "cf-typegen": "wrangler types",
+    "typecheck": "wrangler types && tsc --noEmit"
+  },
+  "dependencies": {
+    "personal-mcp": "^{{PERSONAL_MCP_VERSION}}",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.172.1"
+  }
+}
