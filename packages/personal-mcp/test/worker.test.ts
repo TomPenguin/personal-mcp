@@ -20,6 +20,14 @@ const greet = defineTool({
 	run: ({ name }, { env, user }: ToolContext<TestEnv>) => `${env.GREETING}, ${name}! (from ${user.login})`,
 });
 
+const fail = defineTool({
+	name: "fail",
+	description: "Always throws.",
+	run: () => {
+		throw new Error("boom");
+	},
+});
+
 function makeEnv(overrides: Partial<TestEnv> = {}): TestEnv {
 	return {
 		OAUTH_KV: memoryKv(),
@@ -213,7 +221,7 @@ describe("createPersonalMcp", () => {
 			name: "Test MCP",
 			description: "A server for tests",
 			allowlist: ["octocat"],
-			tools: [whoami, greet],
+			tools: [whoami, greet, fail],
 		});
 	});
 
@@ -266,13 +274,20 @@ describe("createPersonalMcp", () => {
 		expect(init.json.result.serverInfo.name).toBe("Test MCP");
 
 		const list = await mcp(worker, env, token, 2, "tools/list", {});
-		expect(list.json.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual(["greet", "whoami"]);
+		expect(list.json.result.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+			"fail",
+			"greet",
+			"whoami",
+		]);
 
 		const me = await mcp(worker, env, token, 3, "tools/call", { name: "whoami", arguments: {} });
 		expect(JSON.parse(me.json.result.content[0].text)).toEqual({ login: "OctoCat", name: "The Octocat" });
 
 		const hello = await mcp(worker, env, token, 4, "tools/call", { name: "greet", arguments: { name: "Mona" } });
 		expect(hello.json.result.content[0].text).toBe("Hello, Mona! (from OctoCat)");
+
+		const failing = await mcp(worker, env, token, 6, "tools/call", { name: "fail", arguments: {} });
+		expect(failing.json.result.isError).toBe(true);
 
 		const invalid = await mcp(worker, env, token, 5, "tools/call", { name: "greet", arguments: {} });
 		expect(invalid.json.result?.isError ?? Boolean(invalid.json.error)).toBe(true);
