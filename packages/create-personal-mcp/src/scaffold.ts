@@ -273,8 +273,9 @@ if (import.meta.vitest) {
 			};
 			expect(package_.name).toBe("my-server");
 			expect(package_.dependencies["personal-mcp"]).toBe(`^${ownPackage.version}`);
+			expect(package_.devDependencies["create-personal-mcp"]).toBe(`^${ownPackage.version}`);
 			const templateDependencies = Object.entries({ ...package_.dependencies, ...package_.devDependencies }).filter(
-				([name]) => name !== "personal-mcp",
+				([name]) => name !== "personal-mcp" && name !== "create-personal-mcp",
 			);
 			const released = new Map(Object.entries(ownPackage.devDependencies));
 			expect(templateDependencies.filter(([name, version]) => released.get(name) !== version)).toEqual([]);
@@ -283,9 +284,9 @@ if (import.meta.vitest) {
 				"dev:local": "cf dev --mode local-dev",
 				deploy: "cf deploy",
 				preview: "cf build && vite preview",
-				check: `npx --yes create-personal-mcp@${ownPackage.version} check`,
+				check: "create-personal-mcp check",
 				test: "vitest run",
-				"add-tool": `npx --yes create-personal-mcp@${ownPackage.version} add-tool`,
+				"add-tool": "create-personal-mcp add-tool",
 			});
 		});
 

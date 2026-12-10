@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /// <reference types="node" />
-// Generates a project with the built CLI, installs the local `personal-mcp` build into it,
+// Generates a project with the built CLI, installs the packed `personal-mcp` and `create-personal-mcp` into it,
 // checks its GitHub workflow and Dependabot config, adds a tool with `add-tool`, runs the project's
 // type check and tests, builds it for production, checks that the production build contains no
 // local-development code, and runs the pre-deploy `check`.
@@ -140,8 +140,8 @@ function runPreDeployCheck(project) {
 	const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, ".config"), CLOUDFLARE_AUTH_USE_KEYRING: "false" };
 	delete env.CLOUDFLARE_API_TOKEN;
 	delete env.CLOUDFLARE_AUTH_PROFILE;
-	console.log(`$ node ${cli} check (without Cloudflare credentials)`);
-	const output = execFileSync("node", [cli, "check"], { cwd: project, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+	console.log("$ npm run check (without Cloudflare credentials)");
+	const output = execFileSync("npm", ["run", "check"], { cwd: project, env, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 	console.log(output);
 	const statuses = output
 		.split("\n")
@@ -324,9 +324,11 @@ async function checkLocalServers(project) {
 }
 
 try {
-	run("pnpm", ["--filter", "personal-mcp", "pack", "--pack-destination", work], { cwd: root });
-	const tarball = readdirSync(work).find((file) => file.endsWith(".tgz"));
-	if (!tarball) throw new Error("pnpm pack did not produce a tarball");
+	run("pnpm", ["--filter", "personal-mcp", "--filter", "create-personal-mcp", "pack", "--pack-destination", work], { cwd: root });
+	const tarballs = readdirSync(work).filter((file) => file.endsWith(".tgz"));
+	const tarball = tarballs.find((file) => file.startsWith("personal-mcp-"));
+	const cliTarball = tarballs.find((file) => file.startsWith("create-personal-mcp-"));
+	if (!tarball || !cliTarball) throw new Error("pnpm pack did not produce both tarballs");
 
 	console.log("$ create-personal-mcp (answers: my-mcp, default Worker name, octocat)");
 	execFileSync("node", [cli], {
@@ -340,16 +342,27 @@ try {
 	const manifestPath = path.join(project, "package.json");
 	/** @type {unknown} */
 	const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-	if (typeof manifest !== "object" || manifest === null || !("dependencies" in manifest) || typeof manifest.dependencies !== "object") {
+	if (
+		typeof manifest !== "object" ||
+		manifest === null ||
+		!("dependencies" in manifest) ||
+		typeof manifest.dependencies !== "object" ||
+		!("devDependencies" in manifest) ||
+		typeof manifest.devDependencies !== "object"
+	) {
 		throw new Error("The generated package.json has no dependencies.");
 	}
-	const localManifest = { ...manifest, dependencies: { ...manifest.dependencies, "personal-mcp": `file:${path.join(work, tarball)}` } };
+	const localManifest = {
+		...manifest,
+		dependencies: { ...manifest.dependencies, "personal-mcp": `file:${path.join(work, tarball)}` },
+		devDependencies: { ...manifest.devDependencies, "create-personal-mcp": `file:${path.join(work, cliTarball)}` },
+	};
 	writeFileSync(manifestPath, `${JSON.stringify(localManifest, undefined, 2)}\n`);
 
 	checkGitHubFiles(project);
 	run("npm", ["install", "--no-audit", "--no-fund"], { cwd: project });
-	run("node", [cli, "add-tool", "sample_tool", "write"], { cwd: project });
-	run("node", [cli, "add-tool", "sample_removal", "destructive"], { cwd: project });
+	run("npm", ["run", "add-tool", "--", "sample_tool", "write"], { cwd: project });
+	run("npm", ["run", "add-tool", "--", "sample_removal", "destructive"], { cwd: project });
 	run("npm", ["run", "typecheck"], { cwd: project });
 	run("npm", ["test"], { cwd: project });
 	const output = path.join(project, ".cloudflare/output/v1");

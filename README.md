@@ -301,6 +301,34 @@ pnpm test:template   # generate a project, add a tool, run its checks and build 
 
 CI runs all of these on every pull request and on pushes to `main`. Contributor rules are in [AGENTS.md](AGENTS.md).
 
+## Release
+
+`.github/workflows/release.yml` publishes `personal-mcp` and `create-personal-mcp` to npm with trusted publishing and provenance. It runs the full CI first and starts when a tag `v<version>` is pushed, or by hand on `main`. Both packages always have the same version. A version that is already on npm is skipped.
+
+To release, set the same new `version` in both `packages/*/package.json`, merge to `main`, then tag that commit:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Trusted publishing can be set up only for a package that exists on npm, so the first version is published by hand from a clean `main`:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build && pnpm check:dist
+pnpm --filter personal-mcp --filter create-personal-mcp pack --pack-destination ./release
+npm login
+npm publish ./release/personal-mcp-0.1.0.tgz --provenance=false
+npm publish ./release/create-personal-mcp-0.1.0.tgz --provenance=false
+rm -r ./release
+```
+
+Then, on npmjs.com, for each of the two packages:
+
+1. Open Settings, add a trusted publisher for GitHub Actions: owner `TomPenguin`, repository `personal-mcp`, workflow `release.yml`, environment `npm`.
+2. Under Publishing access, choose to require two-factor authentication and disallow tokens.
+
 ## License
 
 MIT

@@ -7,11 +7,11 @@
     "dev:local": "cf dev --mode local-dev",
     "build": "cf build",
     "preview": "cf build && vite preview",
-    "check": "npx --yes create-personal-mcp@{{PERSONAL_MCP_VERSION}} check",
+    "check": "create-personal-mcp check",
     "deploy": "cf deploy",
     "typecheck": "cf workers types && tsc",
     "test": "vitest run",
-    "add-tool": "npx --yes create-personal-mcp@{{PERSONAL_MCP_VERSION}} add-tool"
+    "add-tool": "create-personal-mcp add-tool"
   },
   "dependencies": {
     "personal-mcp": "^{{PERSONAL_MCP_VERSION}}",
@@ -21,6 +21,7 @@
     "@cloudflare/vite-plugin": "{{VERSION:@cloudflare/vite-plugin}}",
     "@cloudflare/vitest-plugin": "{{VERSION:@cloudflare/vitest-plugin}}",
     "cf": "{{VERSION:cf}}",
+    "create-personal-mcp": "^{{PERSONAL_MCP_VERSION}}",
     "typescript": "{{VERSION:typescript}}",
     "vite": "{{VERSION:vite}}",
     "vitest": "{{VERSION:vitest}}"

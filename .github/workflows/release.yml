@@ -1,0 +1,101 @@
+# Publishes personal-mcp and create-personal-mcp to npm with trusted publishing (OIDC) and provenance.
+# Runs when a tag such as v0.1.0 is pushed, or by hand on main. The full CI runs first.
+# A version that is already on npm is skipped, so a run can be repeated after a partial failure.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish to npm
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Check the ref and the package versions
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          library=$(node -p 'require("./packages/personal-mcp/package.json").version')
+          cli=$(node -p 'require("./packages/create-personal-mcp/package.json").version')
+          if [ "$library" != "$cli" ]; then
+            echo "::error::personal-mcp is $library but create-personal-mcp is $cli. Release both with the same version."
+            exit 1
+          fi
+          if [ "$EVENT" = "workflow_dispatch" ] && [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Run the release by hand only on main."
+            exit 1
+          fi
+          if [ "$EVENT" = "push" ] && [ "$REF_NAME" != "v$library" ]; then
+            echo "::error::The tag $REF_NAME does not match the package version v$library."
+            exit 1
+          fi
+
+      - name: Check the npm version for trusted publishing
+        run: |
+          npm --version
+          node -e 'const [a, b, c] = process.argv[1].split(".").map(Number); if (a < 11 || (a === 11 && (b < 5 || (b === 5 && c < 1)))) { console.error("::error::Trusted publishing needs npm 11.5.1 or later."); process.exit(1); }' "$(npm --version)"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Published builds contain no tests
+        run: pnpm check:dist
+
+      - name: Pack
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          pnpm --filter personal-mcp --filter create-personal-mcp pack --pack-destination "$RUNNER_TEMP/release"
+          for tarball in "$RUNNER_TEMP"/release/*.tgz; do
+            if tar -xOzf "$tarball" package/package.json | grep -q '"workspace:'; then
+              echo "::error::$tarball still has a workspace: dependency."
+              exit 1
+            fi
+            tar -tzf "$tarball"
+          done
+
+      - name: Publish
+        run: |
+          for tarball in "$RUNNER_TEMP/release"/personal-mcp-*.tgz "$RUNNER_TEMP/release"/create-personal-mcp-*.tgz; do
+            spec=$(tar -xOzf "$tarball" package/package.json | node -p 'const p = JSON.parse(require("fs").readFileSync(0, "utf8")); `${p.name}@${p.version}`')
+            if npm view "$spec" version >/dev/null 2>&1; then
+              echo "$spec is already on npm; skipped."
+            else
+              npm publish "$tarball" --access public --provenance
+            fi
+          done
