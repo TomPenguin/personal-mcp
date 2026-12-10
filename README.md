@@ -79,11 +79,29 @@ The server refuses every request while the value is missing, empty or contains s
 | `effect` | Required. `"read"`, `"write"` or `"destructive"` (see below) |
 | `input` | Optional schema, such as `z.object({ ... })`. The input is validated before `run` is called. |
 | `title`, `annotations` | Optional display name and hints `{ idempotentHint, openWorldHint }` |
+| `confirm` | Optional. Whether a person must approve each call (see below). Default: `true` for `"destructive"` tools, `false` for the others. |
 | `run(input, context)` | Does the work. `context.user` is the signed-in GitHub account (`login`, `name`). `context.env` holds the Worker's bindings and secrets. `context.link(path)` returns a link to one of your routes. |
 
 `run` can return a string, any JSON value, or an MCP `CallToolResult`. If it throws, the client receives an error result.
 
 `effect` says what the tool does to your data: `"read"` only reads, `"write"` creates or changes data, `"destructive"` deletes, overwrites, sends or does anything else that cannot be undone. It is sent to clients as the MCP tool annotations `readOnlyHint` and `destructiveHint`, and clients use it to ask you before a tool changes or deletes something. Set it to what the tool really does. It does not limit the tool: to keep a tool read-only, give it credentials that can only read.
+
+### Approval before a tool runs
+
+Tools with `confirm` run only after a person approves each call. The server asks the person through the MCP client (MCP elicitation), so neither the model nor the client's auto-approve settings can answer for them.
+
+| `confirm` | What happens |
+| --- | --- |
+| a function, such as `` ({ id }) => `Delete note ${id}? This cannot be undone.` `` | The person reads the text it returns and approves or declines. It receives the validated input and the context. |
+| `true` | The person reads a generic text that names the tool. |
+| `false` | No approval is asked. |
+| not set | Asked for `"destructive"` tools, not asked for `"read"` and `"write"` tools. |
+
+When the person declines or cancels, the tool does not run and the result says that nothing was changed. Each approval holds only for the same tool, user and input, for 10 minutes.
+
+The tool does not run at all when the client cannot ask the person. Asking needs a client on MCP protocol version 2026-07-28 that supports elicitation, such as a recent Claude Code. Clients on earlier protocol versions, and clients without elicitation, get an error result instead. Set `confirm: false` on a destructive tool only when it must work in those clients.
+
+The call log records why a call stopped at this step: `confirmation_requested`, `declined` or `unsupported`.
 
 `whoami` is included as an example. It returns the signed-in account.
 
@@ -149,9 +167,9 @@ The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `
 | `list_clients` | read | Connected MCP clients and who approved them |
 | `recent_tool_calls` | read | Recent tool calls, filtered by tool, effect, outcome, client or period |
 | `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
-| `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Clients ask before running it. A client cannot revoke itself. |
+| `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Runs only after you approve it in the client. A client cannot revoke itself. |
 
-Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
+Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome (`ok`, `error`, `rate_limited`, `confirmation_requested`, `declined` or `unsupported`) and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
 
 In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connection of that account stops at once. Set `adminMcp: false` in `createPersonalMcp` to turn the admin endpoint off.
 
@@ -197,7 +215,7 @@ npm run typecheck && npm test
 npm run dev:local                        # try it in an MCP client without signing in
 ```
 
-Tests call tools directly with `callTool` from `personal-mcp/testing`, without signing in or starting a server.
+Tests call tools directly with `callTool` from `personal-mcp/testing`, without signing in or starting a server. For tools that ask for approval, pass the person's answer: `callTool(tool, input, { confirm: "accept" })`, or `"decline"`, `"cancel"` or `"unsupported"`.
 
 ## Configuration
 

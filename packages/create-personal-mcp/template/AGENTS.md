@@ -44,6 +44,7 @@ export const searchNotes = defineTool({
 - `description`: what the tool does. The model reads it to decide when to call the tool.
 - `effect` (required): `"read"` when the tool only reads, `"write"` when it creates or changes data, `"destructive"` when it deletes, overwrites, sends or does anything else that cannot be undone. MCP clients see it as tool annotations and ask the user before a tool changes or deletes something, so set it honestly to what the tool does. It does not stop the tool from writing: to keep a tool read-only, give it credentials that can only read.
 - `annotations` (optional): `{ idempotentHint, openWorldHint }` for clients.
+- `confirm` (optional): whether a person must approve each call before `run` starts. See "Approval before a tool runs".
 - `input`: a zod schema. Input is validated before `run` is called. Omit it for tools without input.
 - `run(input, context)`: returns a string, any JSON value, or an MCP `CallToolResult`. A thrown error becomes an error result.
 - `context.user`: the signed-in GitHub account (`login`, `name`).
@@ -51,6 +52,16 @@ export const searchNotes = defineTool({
 - `context.link(path)`: a link to one of your routes that identifies the user to it.
 
 Write all code comments in English, in tools, tests and every other file you add or change.
+
+## Approval before a tool runs
+
+The server asks a person to approve each call of a tool with `confirm`, through their MCP client. The model and the client's auto-approve settings cannot answer for them. The tool runs only when the person approves.
+
+- Destructive tools ask by default. `add-tool` gives them a `confirm` function to fill in.
+- Write `confirm` as a function of the input that says exactly what will change, for example `` ({ id, customer }) => `Delete invoice ${id} for ${customer}? This cannot be undone.` ``. It may be `async` and may read data to name what is affected. Never put secrets in the text.
+- Add `confirm` to a `write` tool when a mistaken call would be costly, such as sending money or changing many records. `confirm: true` asks with a generic text.
+- Set `confirm: false` on a destructive tool only when the user asks for it.
+- Clients that cannot ask (no MCP elicitation, or protocol versions before 2026-07-28) get an error result, and the tool does not run. Tell the user this when they use such a client.
 
 ## Test every tool
 
@@ -68,7 +79,21 @@ it("returns the matching titles", async () => {
 });
 ```
 
-`listTool(tool)` returns how the tool appears to clients, including its annotations. `callTool` validates the input against the schema, runs the tool as `octocat` unless you pass `user`, and returns what an MCP client would receive. Replace `fetch` calls to other services with fakes in tests.
+`listTool(tool)` returns how the tool appears to clients, including its annotations, and `confirm`: whether a person must approve each call. `callTool` validates the input against the schema, runs the tool as `octocat` unless you pass `user`, and returns what an MCP client would receive. Replace `fetch` calls to other services with fakes in tests.
+
+For a tool that asks for approval, pass the person's answer to `callTool`, and test the question with `confirmationMessage`:
+
+```ts
+import { callTool, confirmationMessage, resultText } from "personal-mcp/testing";
+
+it("deletes the note after the person approves", async () => {
+	expect(await confirmationMessage(deleteNote, { id: "n1" })).toBe("Delete note n1? This cannot be undone.");
+	expect(resultText(await callTool(deleteNote, { id: "n1" }, { confirm: "accept" }))).toBe("Deleted n1");
+	expect(resultText(await callTool(deleteNote, { id: "n1" }, { confirm: "decline" }))).toContain("was not run");
+});
+```
+
+`confirm` is `"accept"`, `"decline"`, `"cancel"` or `"unsupported"` (the client cannot ask). Without it, `callTool` returns an error for such tools.
 
 Run before you finish:
 
@@ -119,7 +144,7 @@ Register two redirect URIs with the other service: `https://localhost:8788/oauth
 
 ## Admin endpoint
 
-`/mcp/admin` serves built-in admin tools: `list_clients`, `recent_tool_calls`, `rate_limit_status` (read) and `revoke_client` (destructive, one client ID at a time, never the calling client). The user adds it to their MCP client as a separate connector with the same sign-in. Managing connections happens only through these tools. In an emergency the user removes the account from `ALLOWED_GITHUB_USERS`, which stops all its connections at once.
+`/mcp/admin` serves built-in admin tools: `list_clients`, `recent_tool_calls`, `rate_limit_status` (read) and `revoke_client` (destructive, one client ID at a time, never the calling client, only after the user approves it in the client). The user adds it to their MCP client as a separate connector with the same sign-in. Managing connections happens only through these tools. In an emergency the user removes the account from `ALLOWED_GITHUB_USERS`, which stops all its connections at once.
 
 Tool calls are recorded in the `CALL_LOG` D1 database without inputs or outputs, and limited per client and user by `TOOL_CALL_LIMITER`. To change the limit, change both `src/limits.ts` and `TOOL_CALL_LIMITER` in `cloudflare.config.ts`.
 

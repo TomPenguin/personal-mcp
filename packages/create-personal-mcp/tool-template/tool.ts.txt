@@ -9,7 +9,7 @@ export const {{TOOL_IDENTIFIER}} = defineTool({
 	// so keep this true to what the tool does. Limit what it can really do with the credentials you give it.
 	effect: "{{TOOL_EFFECT}}",
 	// The input, validated before `run` is called.
-	input: z.object({ text: z.string().min(1).describe("Text to echo") }),
+	input: z.object({ text: z.string().min(1).describe("Text to echo") }),{{CONFIRM}}
 	// `env` holds bindings and secrets such as API keys. `user` is the signed-in GitHub account.
 	run: ({ text }, { user }) => `${text} (asked by ${user.login})`,
 });

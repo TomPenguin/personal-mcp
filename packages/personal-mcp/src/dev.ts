@@ -76,6 +76,7 @@ export function createDevMcp<Env = Cloudflare.Env>(
 				clientId: DEV_CLIENT_ID,
 				clients: emptyClientDirectory,
 				effects: runtimeEffects,
+				signingKey: keyOf(env),
 				props: { note: DEV_MARKER },
 			});
 		},

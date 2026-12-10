@@ -4,6 +4,7 @@ export { isPersonalMcpConfigError, type PersonalMcpConfigError } from "./errors.
 export { defineRoute, type RouteContext, type RouteDefinition, type RouteMethod } from "./routes.js";
 export {
 	type AnyToolDefinition,
+	type ConfirmationText,
 	defineTool,
 	type GitHubUser,
 	type ToolContext,

@@ -1,6 +1,8 @@
 import {
 	type CallToolResult,
+	type InputRequiredResult,
 	McpServer,
+	type ServerContext,
 	type StandardSchemaWithJSON,
 	type ToolAnnotations,
 } from "@modelcontextprotocol/server";
@@ -58,6 +60,12 @@ export interface ToolHints {
 	readonly openWorldHint?: boolean;
 }
 
+/** Returns the text a person reads before approving a call. Receives the validated input and the context. */
+export type ConfirmationText<Env = Cloudflare.Env, Input extends StandardSchemaWithJSON | undefined = undefined> = {
+	// Method syntax keeps tools with specific inputs assignable to `AnyToolDefinition`.
+	text(input: ToolInput<Input>, context: ToolContext<Env>): string | Promise<string>;
+}["text"];
+
 /** One tool exposed by the MCP server. */
 export interface ToolDefinition<Env = Cloudflare.Env, Input extends StandardSchemaWithJSON | undefined = undefined> {
 	/** Unique name, for example `search_notes`. */
@@ -75,6 +83,22 @@ export interface ToolDefinition<Env = Cloudflare.Env, Input extends StandardSche
 	effect: ToolEffect;
 	/** Optional hints for MCP clients, such as `{ idempotentHint: true }`. */
 	annotations?: ToolHints;
+	/**
+	 * Whether a person must approve each call before `run` starts.
+	 *
+	 * - A function: asks for approval and shows the text it returns, for example
+	 *   `({ id }) => \`Delete note ${id}? This cannot be undone.\``. It receives the validated input and the context.
+	 * - `true`: asks for approval with a generic text that names the tool.
+	 * - `false`: never asks.
+	 *
+	 * Default: asked for `"destructive"` tools, not asked for `"read"` and `"write"` tools.
+	 *
+	 * The server asks the person through the MCP client (MCP elicitation), so the model and the
+	 * client's auto-approve settings cannot answer for them. The tool runs only when the person approves.
+	 * When they decline, the result says that nothing was done. When the client cannot ask
+	 * (it does not support elicitation), the tool does not run and the result says why.
+	 */
+	confirm?: boolean | ConfirmationText<Env, Input>;
 	/** Runs the tool. Input has already been validated against `input`. */
 	run(input: ToolInput<Input>, context: ToolContext<Env>): ToolOutput | Promise<ToolOutput>;
 }
@@ -137,13 +161,72 @@ export function toCallToolResult(output: ToolOutput): CallToolResult {
 	return { content: [{ type: "text", text: JSON.stringify(output, undefined, 2) }] };
 }
 
+/** What the MCP client receives for a tool call: a result, or a request for the person's approval. */
+export type ToolCallReply = CallToolResult | InputRequiredResult;
+
+/**
+ * Why a tool call stopped before the tool ran.
+ *
+ * - `"confirmation_requested"`: the server asked the person to approve the call.
+ * - `"declined"`: the person declined or cancelled, or the approval was invalid or expired.
+ * - `"unsupported"`: the MCP client cannot ask the person, so the call was refused.
+ */
+export type ConfirmationOutcome = "confirmation_requested" | "declined" | "unsupported";
+
+/** What one tool call produced, and why it stopped when the tool did not run. */
+export interface ToolRun {
+	readonly reply: ToolCallReply;
+	/** Set when the tool did not run because of the approval step. */
+	readonly outcome?: ConfirmationOutcome;
+}
+
 /** Runs one tool call: `run` runs the tool. Used to apply limits and record calls around it. */
 export type InvokeTool = (
 	tool: { readonly name: string; readonly effect: ToolEffect },
-	run: () => Promise<CallToolResult>,
-) => Promise<CallToolResult>;
+	run: () => Promise<ToolRun>,
+) => Promise<ToolCallReply>;
 
-const runDirectly: InvokeTool = (_tool, run) => run();
+const runDirectly: InvokeTool = async (_tool, run) => {
+	const { reply } = await run();
+	return reply;
+};
+
+/** The parts of an MCP request that the approval step reads. */
+export interface ConfirmationRequest {
+	/** The client capabilities sent with the request, or `undefined` when the client sent none. */
+	readonly capabilities: unknown;
+	/** The answers the client sent back for earlier input requests, if any. */
+	readonly responses: Readonly<Record<string, unknown>> | undefined;
+	/** The request state the client sent back, if any. */
+	readonly state: unknown;
+}
+
+/** Whether a call may run: `ok: true`, or the reply to send instead and why. */
+export type ConfirmationCheck =
+	| { readonly ok: true }
+	| { readonly ok: false; readonly reply: ToolCallReply; readonly outcome: ConfirmationOutcome };
+
+/** Decides whether a call may run, asking the person for approval when the tool requires it. */
+export type ConfirmCall<Env> = (
+	tool: AnyToolDefinition<Env>,
+	input: unknown,
+	context: ToolContext<Env>,
+	request: ConfirmationRequest,
+) => Promise<ConfirmationCheck>;
+
+/** Whether a tool requires a person's approval before it runs: its `confirm` option, or `true` for destructive tools. */
+export const requiresConfirmation = (tool: { readonly effect: ToolEffect; readonly confirm?: unknown }): boolean =>
+	tool.confirm === undefined ? tool.effect === "destructive" : tool.confirm !== false;
+
+/** The parts of an MCP request that the approval step reads. */
+const confirmationRequest = (ctx: ServerContext): ConfirmationRequest => {
+	const envelope: Readonly<Record<string, unknown>> = ctx.mcpReq.envelope ?? {};
+	return {
+		capabilities: envelope["io.modelcontextprotocol/clientCapabilities"],
+		responses: ctx.mcpReq.inputResponses,
+		state: ctx.mcpReq.requestState(),
+	};
+};
 
 /** Builds an MCP server with the given tools for one signed-in user. */
 export function buildServer<Env>(options: {
@@ -153,9 +236,16 @@ export function buildServer<Env>(options: {
 	readonly context: ToolContext<Env>;
 	/** Wraps every tool call. Defaults to running the tool directly. */
 	readonly invoke?: InvokeTool;
+	/** Asks for the person's approval before tools that require it run. */
+	readonly confirm: ConfirmCall<Env>;
 }): McpServer {
 	const server = new McpServer({ name: options.name, version: options.version });
 	const invoke = options.invoke ?? runDirectly;
+	const handle = (tool: AnyToolDefinition<Env>, input: unknown, ctx: ServerContext) =>
+		invoke(tool, async () => {
+			const check = await options.confirm(tool, input, options.context, confirmationRequest(ctx));
+			return check.ok ? { reply: toCallToolResult(await tool.run(input, options.context)) } : check;
+		});
 	// eslint-disable-next-line unicorn/no-for-each -- registering tools is a side effect on the server, and functional/no-loop-statements bans for…of
 	options.tools.forEach((tool) => {
 		const config = {
@@ -164,13 +254,9 @@ export function buildServer<Env>(options: {
 			annotations: toolAnnotations(tool),
 		};
 		if (tool.input) {
-			server.registerTool(tool.name, { ...config, inputSchema: tool.input }, (input: unknown) =>
-				invoke(tool, async () => toCallToolResult(await tool.run(input, options.context))),
-			);
+			server.registerTool(tool.name, { ...config, inputSchema: tool.input }, (input: unknown, ctx) => handle(tool, input, ctx));
 		} else {
-			server.registerTool(tool.name, config, () =>
-				invoke(tool, async () => toCallToolResult(await tool.run(undefined, options.context))),
-			);
+			server.registerTool(tool.name, config, (ctx) => handle(tool, undefined, ctx));
 		}
 	});
 	return server;
@@ -207,7 +293,13 @@ if (import.meta.vitest) {
 	/** Sends one JSON-RPC request to a server built from `tools`. */
 	async function call<E>(tools: readonly AnyToolDefinition<E>[], method: string, params: unknown): Promise<RpcResponse> {
 		const handler = createMcpHandler(() =>
-			buildServer({ name: "Unit MCP", version: "1.2.3", tools, context: context as unknown as ToolContext<E> }),
+			buildServer({
+				name: "Unit MCP",
+				version: "1.2.3",
+				tools,
+				context: context as unknown as ToolContext<E>,
+				confirm: () => Promise.resolve({ ok: true }),
+			}),
 		);
 		const response = await handler(
 			new Request("http://localhost/mcp", {

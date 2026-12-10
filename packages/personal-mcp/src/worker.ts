@@ -119,6 +119,7 @@ export function buildWorker<Env>(resolved: ResolvedConfig<Env>, effects: Effects
 				clientId: auth?.clientId ?? "unknown",
 				clients: helpers ? oauthClientDirectory(helpers, allowlist.value) : emptyClientDirectory,
 				effects,
+				signingKey: key,
 			});
 		},
 	};
@@ -468,6 +469,53 @@ if (import.meta.vitest) {
 		return { status: response.status, text, json: readRpcResponse(text, response, id) };
 	};
 
+	/**
+	 * Calls a tool as a 2026-07-28 client that can ask the person, who approves when asked.
+	 * Returns the first reply when the server does not ask, otherwise the reply after approval.
+	 */
+	const approvedCall = (worker: Worker, env: TestEnv, token: string) => async (name: string, args: unknown, url = RESOURCE) => {
+		const send = async (extra: Record<string, unknown>) => {
+			const response = await worker.fetch(
+				new Request(url, {
+					method: "POST",
+					headers: {
+						Host: new URL(ORIGIN).host,
+						Authorization: `Bearer ${token}`,
+						Accept: "application/json, text/event-stream",
+						"Content-Type": "application/json",
+						"MCP-Protocol-Version": "2026-07-28",
+						"Mcp-Method": "tools/call",
+						"Mcp-Name": name,
+					},
+					body: JSON.stringify({
+						jsonrpc: "2.0",
+						id: 1,
+						method: "tools/call",
+						params: {
+							name,
+							arguments: args,
+							_meta: {
+								"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+								"io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
+								"io.modelcontextprotocol/clientInfo": { name: "worker-test", version: "1.0.0" },
+							},
+							...extra,
+						},
+					}),
+				}),
+				env,
+				makeCtx(),
+			);
+			const text = await response.text();
+			return { status: response.status, text, json: readRpcResponse(text, response, 1) };
+		};
+		const first = await send({});
+		const state = (first.json.result as { readonly requestState?: string } | undefined)?.requestState;
+		return state === undefined
+			? first
+			: send({ inputResponses: { confirm: { action: "accept", content: { approve: true } } }, requestState: state });
+	};
+
 	/** Finds the JSON-RPC response with the given id in a JSON or event-stream body. */
 	const readRpcResponse = (text: string, response: Response, id: number): RpcResponse => {
 		if (response.headers.get("Content-Type")?.includes("text/event-stream")) {
@@ -733,10 +781,15 @@ if (import.meta.vitest) {
 				[other.clientId]: false,
 			});
 
-			const self = await mcp(worker, env, admin.token)(3, "tools/call", { name: "revoke_client", arguments: { client_id: admin.clientId } }, ADMIN);
-			expect(self.json.result?.isError).toBe(true);
+			const unasked = await mcp(worker, env, admin.token)(3, "tools/call", { name: "revoke_client", arguments: { client_id: other.clientId } }, ADMIN);
+			expect(unasked.json.result?.isError).toBe(true);
+			expect(textOf(unasked)).toContain("cannot ask for approval");
 
-			const revoked = await mcp(worker, env, admin.token)(4, "tools/call", { name: "revoke_client", arguments: { client_id: other.clientId } }, ADMIN);
+			const self = await approvedCall(worker, env, admin.token)("revoke_client", { client_id: admin.clientId }, ADMIN);
+			expect(self.json.result?.isError).toBe(true);
+			expect(textOf(self)).toContain("client you are using now");
+
+			const revoked = await approvedCall(worker, env, admin.token)("revoke_client", { client_id: other.clientId }, ADMIN);
 			expect(textOf(revoked)).toContain(`Revoked client ${other.clientId}`);
 			const afterRevoke = await mcp(worker, env, other.token)(5, "tools/list", {});
 			expect(afterRevoke.status).toBe(401);

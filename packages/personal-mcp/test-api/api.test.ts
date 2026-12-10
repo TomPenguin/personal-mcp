@@ -503,6 +503,65 @@ describe("routes", () => {
 	});
 });
 
+/** The parts of a 2026-07-28 tool call reply that the tests read. */
+interface ModernBody {
+	readonly result?: RpcResult & {
+		readonly resultType?: string;
+		readonly requestState?: string;
+		readonly inputRequests?: Record<string, { readonly params: { readonly message: string } }>;
+	};
+}
+
+/** Calls `revoke_client` as a 2026-07-28 client that can ask the person. */
+async function modernRevoke(token: string, clientId: string, extra: Record<string, unknown> = {}) {
+	const response = await worker.fetch(
+		new Request(ADMIN, {
+			method: "POST",
+			headers: {
+				Host: new URL(ORIGIN).host,
+				Authorization: `Bearer ${token}`,
+				Accept: "application/json, text/event-stream",
+				"Content-Type": "application/json",
+				"MCP-Protocol-Version": "2026-07-28",
+				"Mcp-Method": "tools/call",
+				"Mcp-Name": "revoke_client",
+			},
+			body: JSON.stringify({
+				jsonrpc: "2.0",
+				id: 1,
+				method: "tools/call",
+				params: {
+					name: "revoke_client",
+					arguments: { client_id: clientId },
+					_meta: {
+						"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+						"io.modelcontextprotocol/clientCapabilities": { elicitation: {} },
+						"io.modelcontextprotocol/clientInfo": { name: "api-test", version: "1.0.0" },
+					},
+					...extra,
+				},
+			}),
+		}),
+	);
+	expect(response.status).toBe(200);
+	const text = await response.text();
+	const data = text.split("\n").find((line) => line.startsWith("data:"));
+	return JSON.parse(data === undefined ? text : data.slice(5)) as ModernBody;
+}
+
+/** Calls `revoke_client`, which asks for approval, and answers the question with `answer`. */
+async function revokeWithAnswer(token: string, clientId: string, answer: Record<string, unknown>) {
+	const asked = await modernRevoke(token, clientId);
+	expect(asked.result?.resultType).toBe("input_required");
+	const body = await modernRevoke(token, clientId, {
+		inputResponses: { confirm: answer },
+		requestState: asked.result?.requestState,
+	});
+	return { asked, isError: body.result?.isError, text: body.result?.content?.at(0)?.text ?? "" };
+}
+
+const APPROVE = { action: "accept", content: { approve: true } };
+
 /** Calls an admin tool and returns its result. */
 async function adminTool(token: string, name: string, args: Record<string, unknown> = {}) {
 	const response = await adminRpc(token, "tools/call", { name, arguments: args });
@@ -564,12 +623,34 @@ describe("admin MCP", () => {
 		expect(status).toMatchObject({ limit: 5, periodSeconds: 60, enforced: true, callLogEnabled: true });
 	});
 
+	it("does not revoke a client without a person's approval, and records why", async () => {
+		const admin = await connectClient();
+		const other = await connectClient();
+		const unsupported = await adminTool(admin.token, "revoke_client", { client_id: other.clientId });
+		expect(unsupported).toMatchObject({ isError: true });
+		expect(unsupported.text).toContain("cannot ask for approval");
+		const declined = await revokeWithAnswer(admin.token, other.clientId, { action: "decline" });
+		expect(declined.text).toContain("the person did not approve it");
+		const stillConnected = await rpc(other.token, 1, "tools/list", {});
+		expect(stillConnected.status).toBe(200);
+		const read = async (attempt = 0): Promise<readonly { readonly outcome: string }[]> => {
+			const result = await adminTool(admin.token, "recent_tool_calls", { tool: "revoke_client", client_id: admin.clientId });
+			const { calls } = JSON.parse(result.text || "{}") as { readonly calls: readonly { readonly outcome: string }[] };
+			if (calls.length >= 3 || attempt > 20) return calls;
+			await new Promise((resolve) => setTimeout(resolve, 50));
+			return read(attempt + 1);
+		};
+		const calls = await read();
+		expect(calls.map((call) => call.outcome)).toEqual(["declined", "confirmation_requested", "unsupported"]);
+	});
+
 	it("revokes another client, whose token then gets 401, and refuses to revoke itself", async () => {
 		const admin = await connectClient();
 		const other = await connectClient();
-		const self = await adminTool(admin.token, "revoke_client", { client_id: admin.clientId });
+		const self = await revokeWithAnswer(admin.token, admin.clientId, APPROVE);
 		expect(self.isError).toBe(true);
-		const revoked = await adminTool(admin.token, "revoke_client", { client_id: other.clientId });
+		const revoked = await revokeWithAnswer(admin.token, other.clientId, APPROVE);
+		expect(revoked.asked.result?.inputRequests?.confirm?.params.message).toContain(`Disconnect the MCP client ${other.clientId}?`);
 		expect(revoked.text).toContain(`Revoked client ${other.clientId}`);
 		const otherList = await rpc(other.token, 1, "tools/list", {});
 		expect(otherList.status).toBe(401);

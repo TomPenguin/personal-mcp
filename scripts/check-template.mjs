@@ -276,6 +276,7 @@ try {
 	checkGitHubFiles(project);
 	run("npm", ["install", "--no-audit", "--no-fund"], { cwd: project });
 	run("node", [cli, "add-tool", "sample_tool", "write"], { cwd: project });
+	run("node", [cli, "add-tool", "sample_removal", "destructive"], { cwd: project });
 	run("npm", ["run", "typecheck"], { cwd: project });
 	run("npm", ["test"], { cwd: project });
 	const output = path.join(project, ".cloudflare/output/v1");

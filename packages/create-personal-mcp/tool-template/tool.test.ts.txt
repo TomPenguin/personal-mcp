@@ -1,10 +1,10 @@
-import { callTool, listTool, resultText } from "personal-mcp/testing";
+import { callTool, {{TESTING_IMPORTS}} } from "personal-mcp/testing";
 import { describe, expect, it } from "vitest";
 import { {{TOOL_IDENTIFIER}} } from "./{{TOOL_NAME}}.js";
 
 describe("{{TOOL_NAME}}", () => {
 	it("answers with the text it receives", async () => {
-		const result = await callTool({{TOOL_IDENTIFIER}}, { text: "hello" });
+		const result = await callTool({{TOOL_IDENTIFIER}}, { text: "hello" }{{CALL_OPTIONS}});
 		expect(resultText(result)).toBe("hello (asked by octocat)");
 	});
 
@@ -15,5 +15,6 @@ describe("{{TOOL_NAME}}", () => {
 
 	it("tells clients whether it changes or deletes data", () => {
 		expect(listTool({{TOOL_IDENTIFIER}}).annotations).toMatchObject({ readOnlyHint: {{READ_ONLY}}, destructiveHint: {{DESTRUCTIVE}} });
-	});
+		expect(listTool({{TOOL_IDENTIFIER}}).confirm).toBe({{DESTRUCTIVE}});
+	});{{CONFIRM_TESTS}}
 });

@@ -48,6 +48,8 @@ This creates `src/tools/search_notes.ts` with a test and adds it to `src/tools/i
 
 Every tool declares its `effect`: `read`, `write` or `destructive` (cannot be undone, such as deleting or sending). MCP clients see it and ask you before a tool changes or deletes something. Set it to what the tool really does. To make sure a tool can only read, give it an API key that can only read. AI coding agents can follow `AGENTS.md`.
 
+Destructive tools run only after you approve each call in your MCP client. `add-tool` gives them a `confirm` question to fill in with what will change. Approval needs a client that supports MCP elicitation on protocol version 2026-07-28, such as a recent Claude Code. Other clients get an error instead, and the tool does not run. Add `confirm` to a write tool to ask for it too, or set `confirm: false` to turn it off.
+
 Store API keys as secrets, never in code. Declare them in `cloudflare.config.ts` with `bindings.secret()`, put local values in `.env.local`, and read them from `env` in the tool.
 
 ## Connect another service with OAuth
@@ -104,9 +106,9 @@ The server has a second MCP endpoint for managing it, at `/mcp/admin` (locally `
 | `list_clients` | read | Connected MCP clients and who approved them |
 | `recent_tool_calls` | read | Recent tool calls, filtered by tool, effect, outcome, client or period |
 | `rate_limit_status` | read | The rate limit and the clients that reached it in the last hour |
-| `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Clients ask before running it. A client cannot revoke itself. |
+| `revoke_client` | destructive | Disconnects one client by ID. Its tokens stop working at once. Runs only after you approve it in the client. A client cannot revoke itself. |
 
-Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
+Tool calls are recorded in the `CALL_LOG` D1 database: time, user, client, tool, effect, outcome (`ok`, `error`, `rate_limited`, `confirmation_requested`, `declined` or `unsupported`) and duration, never inputs, outputs or secrets. Records are kept for 30 days, at most 10,000. Tool calls are limited per client and user by the `TOOL_CALL_LIMITER` binding, 60 per minute by default. To change it, set the same values in `src/limits.ts` and in `TOOL_CALL_LIMITER` in `cloudflare.config.ts`. A client over the limit gets an error result.
 
 In an emergency, remove the account from `ALLOWED_GITHUB_USERS`: every connection of that account stops at once. Set `adminMcp: false` in `createPersonalMcp` to turn the admin endpoint off.
 

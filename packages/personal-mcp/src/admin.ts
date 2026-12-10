@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { type CallLog } from "./calls.js";
+import { CALL_OUTCOMES, type CallLog } from "./calls.js";
 import { type ClientDirectory } from "./clients.js";
 import { type RateLimitSettings } from "./rate-limit.js";
 import { type AnyToolDefinition, defineTool } from "./tool.js";
@@ -78,7 +78,7 @@ export function adminTools(sources: AdminSources): readonly AnyToolDefinition<un
 		input: z.object({
 			tool: z.string().optional().describe("Only calls of this tool"),
 			effect: z.enum(["read", "write", "destructive"]).optional().describe("Only tools with this effect"),
-			outcome: z.enum(["ok", "error", "rate_limited"]).optional().describe("Only calls with this outcome"),
+			outcome: z.enum(CALL_OUTCOMES).optional().describe("Only calls with this outcome"),
 			client_id: z.string().optional().describe("Only calls from this client"),
 			since_minutes: z.number().int().min(1).max(43_200).optional().describe("Only calls from the last this many minutes. Default: 1440"),
 			limit: z.number().int().min(1).max(500).optional().describe("The most calls to return. Default: 50"),
@@ -116,6 +116,8 @@ export function adminTools(sources: AdminSources): readonly AnyToolDefinition<un
 		effect: "destructive",
 		annotations: { idempotentHint: true, openWorldHint: false },
 		input: z.object({ client_id: z.string().min(1).describe("The client ID from list_clients") }),
+		confirm: ({ client_id: clientId }) =>
+			`Disconnect the MCP client ${clientId}? Its tokens stop working, and it must sign in and be approved again to reconnect.`,
 		run: async ({ client_id: clientId }) => {
 			if (clientId === sources.currentClientId) {
 				return {
@@ -136,7 +138,7 @@ export function adminTools(sources: AdminSources): readonly AnyToolDefinition<un
 /* v8 ignore start -- the unit tests of this file */
 if (import.meta.vitest) {
 	const { describe, expect, it, vi } = import.meta.vitest;
-	const { callTool, resultText } = await import("./testing.js");
+	const { callTool, confirmationMessage, listTool, resultText } = await import("./testing.js");
 	const { toolAnnotations } = await import("./tool.js");
 
 	const setup = () => {
@@ -175,7 +177,7 @@ if (import.meta.vitest) {
 			if (!tool) {
 				throw new Error(name);
 			}
-			return callTool(tool, input);
+			return callTool(tool, input, { confirm: "accept" });
 		};
 		const revoked = () => revoke.mock.calls.map(([clientId]) => clientId);
 		const json = async (name: string, input?: unknown): Promise<unknown> => JSON.parse(resultText(await call(name, input))) as unknown;
@@ -192,6 +194,20 @@ if (import.meta.vitest) {
 				rate_limit_status: { title: "Rate limit status", openWorldHint: false, readOnlyHint: true, destructiveHint: false },
 				revoke_client: { title: "Revoke a client", idempotentHint: true, openWorldHint: false, readOnlyHint: false, destructiveHint: true },
 			});
+		});
+
+		it("asks a person to approve revoke_client, naming the client", async () => {
+			const { tools } = setup();
+			const revokeClient = tools.get("revoke_client");
+			expect(Array.from(tools.values(), (tool) => [tool.name, listTool(tool).confirm])).toEqual([
+				["list_clients", false],
+				["recent_tool_calls", false],
+				["rate_limit_status", false],
+				["revoke_client", true],
+			]);
+			expect(revokeClient && (await confirmationMessage(revokeClient, { client_id: "other" }))).toBe(
+				"Disconnect the MCP client other? Its tokens stop working, and it must sign in and be approved again to reconnect.",
+			);
 		});
 
 		it("lists clients and marks the current one", async () => {

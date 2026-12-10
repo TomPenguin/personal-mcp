@@ -1,10 +1,16 @@
 import { type CallToolResult } from "@modelcontextprotocol/server";
 import { type Logger } from "./effects.js";
 import { rateLimitedResult, rateLimitKey, type RateLimiter, type RateLimitSettings } from "./rate-limit.js";
-import { type InvokeTool, type ToolEffect } from "./tool.js";
+import { type ConfirmationOutcome, type InvokeTool, type ToolEffect } from "./tool.js";
 
-/** How a tool call ended. */
-export type CallOutcome = "ok" | "error" | "rate_limited";
+/**
+ * How a tool call ended: `"ok"` or `"error"` when the tool ran, `"rate_limited"` when the rate limit refused it,
+ * or why it stopped at the approval step (`"confirmation_requested"`, `"declined"`, `"unsupported"`).
+ */
+export type CallOutcome = "ok" | "error" | "rate_limited" | ConfirmationOutcome;
+
+/** Every value of `CallOutcome`. */
+export const CALL_OUTCOMES = ["ok", "error", "rate_limited", "confirmation_requested", "declined", "unsupported"] as const satisfies readonly CallOutcome[];
 
 /** One tool call. Holds no input, output or secrets. */
 export interface ToolCallRecord {
@@ -196,9 +202,10 @@ export function monitorToolCalls(options: MonitorOptions): InvokeTool {
 			return rateLimitedResult(options.settings);
 		}
 		try {
-			const result = await run();
-			record({ ...base, outcome: result.isError ? "error" : "ok", durationMs: options.now() - at });
-			return result;
+			const { reply, outcome } = await run();
+			const isError = "isError" in reply && reply.isError === true;
+			record({ ...base, outcome: outcome ?? (isError ? "error" : "ok"), durationMs: options.now() - at });
+			return reply;
 		} catch (error) {
 			record({ ...base, outcome: "error", durationMs: options.now() - at });
 			throw error;
@@ -317,7 +324,7 @@ if (import.meta.vitest) {
 	describe("monitorToolCalls", () => {
 		const tool = { name: "delete_note", effect: "destructive" } as const;
 		const success: CallToolResult = { content: [{ type: "text", text: "secret output" }] };
-		const succeed = () => Promise.resolve(success);
+		const succeed = () => Promise.resolve({ reply: success });
 
 		it("records who called which tool, its effect, outcome and duration, without input or output", async () => {
 			const { invoke, recorded, flush } = setupMonitor();
@@ -331,10 +338,18 @@ if (import.meta.vitest) {
 
 		it("records error results and thrown errors", async () => {
 			const { invoke, recorded, flush } = setupMonitor();
-			await invoke(tool, () => Promise.resolve({ ...success, isError: true }));
+			await invoke(tool, () => Promise.resolve({ reply: { ...success, isError: true } }));
 			await expect(invoke(tool, () => Promise.reject(new Error("boom")))).rejects.toThrow("boom");
 			await flush();
 			expect(recorded().map((entry) => entry.outcome)).toEqual(["error", "error"]);
+		});
+
+		it("records why a call stopped at the approval step", async () => {
+			const { invoke, recorded, flush } = setupMonitor();
+			const declined = { ...success, isError: true };
+			expect(await invoke(tool, () => Promise.resolve({ reply: declined, outcome: "declined" }))).toBe(declined);
+			await flush();
+			expect(recorded()[0]).toMatchObject({ outcome: "declined" });
 		});
 
 		it("refuses calls over the limit without running the tool", async () => {

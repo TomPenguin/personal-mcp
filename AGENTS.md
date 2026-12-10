@@ -77,6 +77,7 @@ pnpm test:template   # generate a project, add a tool, run its checks, build it 
 - `personal-mcp/dev` is never imported by the main entry or by a production entry point. This is ensured by the build, not by runtime checks: the production entry does not import it, lint forbids the import, and `pnpm test:template` verifies that the production bundle does not contain its marker.
 - Tool call records never contain inputs, outputs or secrets.
 - Every tool declares its `effect`. Admin tools that change state are `destructive`.
+- Tools that require approval (`confirm`, on by default for destructive tools) run only after a person approves through MCP elicitation. When the client cannot ask, the call is refused; never fall back to running the tool.
 
 ## Dependencies
 

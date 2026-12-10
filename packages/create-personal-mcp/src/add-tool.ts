@@ -58,14 +58,35 @@ export interface ToolTemplates {
 	readonly test: string;
 }
 
-/** Fills a tool template with the tool's name, variable name and effect. */
-export const fillToolTemplate = (template: string, name: string, effect: ToolEffect): string =>
-	template
+/** The `confirm` option of a new destructive tool: the question a person approves before each call. */
+const CONFIRM_OPTION = `
+	// Destructive tools run only after a person approves this question in their MCP client.
+	// Say exactly what will change, using the input, for example the ID and name of what is deleted.
+	confirm: ({ text }) => \`Echo "\${text}"? This cannot be undone.\`,`;
+
+/** The tests of a new destructive tool that check it runs only after a person approves. */
+const CONFIRM_TESTS = `
+
+	it("asks a person before it runs", async () => {
+		expect(await confirmationMessage({{TOOL_IDENTIFIER}}, { text: "hello" })).toBe('Echo "hello"? This cannot be undone.');
+		const declined = await callTool({{TOOL_IDENTIFIER}}, { text: "hello" }, { confirm: "decline" });
+		expect(resultText(declined)).toContain("was not run");
+	});`;
+
+/** Fills a tool template with the tool's name, variable name and effect. Destructive tools get an approval question. */
+export const fillToolTemplate = (template: string, name: string, effect: ToolEffect): string => {
+	const isDestructive = effect === "destructive";
+	return template
+		.replaceAll("{{CONFIRM}}", () => (isDestructive ? CONFIRM_OPTION : ""))
+		.replaceAll("{{CONFIRM_TESTS}}", () => (isDestructive ? CONFIRM_TESTS : ""))
+		.replaceAll("{{CALL_OPTIONS}}", () => (isDestructive ? ', { confirm: "accept" }' : ""))
+		.replaceAll("{{TESTING_IMPORTS}}", () => (isDestructive ? "confirmationMessage, listTool, resultText" : "listTool, resultText"))
 		.replaceAll("{{TOOL_NAME}}", () => name)
 		.replaceAll("{{TOOL_IDENTIFIER}}", () => toIdentifier(name))
 		.replaceAll("{{TOOL_EFFECT}}", () => effect)
 		.replaceAll("{{READ_ONLY}}", () => String(effect === "read"))
-		.replaceAll("{{DESTRUCTIVE}}", () => String(effect === "destructive"));
+		.replaceAll("{{DESTRUCTIVE}}", () => String(isDestructive));
+};
 
 /** Adds the tool to the list in `src/tools/index.ts`. */
 export function registerTool(indexSource: string, name: string): Result<string> {
@@ -235,10 +256,30 @@ if (import.meta.vitest) {
 			const test = fillToolTemplate(templates.test, "search_notes", "destructive");
 			expect(test).toContain("readOnlyHint: false, destructiveHint: true");
 			expect(fillToolTemplate(templates.test, "x", "read")).toContain("readOnlyHint: true, destructiveHint: false");
-			expect(test).toContain('import { callTool, listTool, resultText } from "personal-mcp/testing";');
 			expect(test).toContain('import { searchNotes } from "./search_notes.js";');
 			expect(test).toContain("await callTool(searchNotes, {");
 			expect(test).not.toContain("{{");
+		});
+
+		it("gives destructive tools an approval question and tests it", () => {
+			const tool = fillToolTemplate(templates.tool, "search_notes", "destructive");
+			expect(tool).toContain('confirm: ({ text }) => `Echo "${text}"? This cannot be undone.`,');
+			const test = fillToolTemplate(templates.test, "search_notes", "destructive");
+			expect(test).toContain('import { callTool, confirmationMessage, listTool, resultText } from "personal-mcp/testing";');
+			expect(test).toContain('await callTool(searchNotes, { text: "hello" }, { confirm: "accept" });');
+			expect(test).toContain("expect(listTool(searchNotes).confirm).toBe(true);");
+			expect(test).toContain('expect(await confirmationMessage(searchNotes, { text: "hello" }))');
+			expect(test).not.toContain("{{");
+		});
+
+		it("asks nothing of read and write tools", () => {
+			const tool = fillToolTemplate(templates.tool, "x", "write");
+			expect(tool).not.toContain("confirm");
+			const test = fillToolTemplate(templates.test, "x", "write");
+			expect(test).toContain('import { callTool, listTool, resultText } from "personal-mcp/testing";');
+			expect(test).toContain('await callTool(x, { text: "hello" });');
+			expect(test).toContain("expect(listTool(x).confirm).toBe(false);");
+			expect(test).not.toContain("confirmationMessage");
 		});
 	});
 
