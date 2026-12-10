@@ -129,9 +129,13 @@ Approvals are remembered in the browser for 30 days per client.
 ```sh
 pnpm install
 pnpm typecheck
-pnpm test
+pnpm test            # unit tests
+pnpm test:api        # API tests in the Workers runtime
 pnpm build
+pnpm test:template   # generate a project and run its type check and tests
 ```
+
+CI runs all of these on every pull request and on pushes to `main`. Dependabot proposes dependency updates weekly.
 
 ## License
 
