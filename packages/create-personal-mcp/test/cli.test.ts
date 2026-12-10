@@ -75,6 +75,49 @@ describe("run", () => {
 		expect(existsSync(path.join(dir, ".dev.vars"))).toBe(false);
 	});
 
+	it("uses defaults for empty answers and re-asks invalid Worker names", async () => {
+		const { code, text } = await runWith(["", "Bad_Name", "", "octocat"]);
+		expect(code).toBe(0);
+		expect(text).toContain("Project directory (my-personal-mcp):");
+		expect(text).toContain("Worker name (my-personal-mcp):");
+		expect(text).toMatch(/Use lowercase letters, digits and hyphens/);
+		const wrangler = await readFile(path.join(cwd, "my-personal-mcp", "wrangler.jsonc"), "utf8");
+		expect(wrangler).toContain('"name": "my-personal-mcp"');
+	});
+
+	it("derives the Worker name from the directory", async () => {
+		const { code, text } = await runWith(["Notes Server", "", "octocat"]);
+		expect(code).toBe(0);
+		expect(text).toContain("Worker name (notes-server):");
+		const index = await readFile(path.join(cwd, "Notes Server", "src/index.ts"), "utf8");
+		expect(index).toContain('name: "notes-server"');
+	});
+
+	it("de-duplicates usernames and accepts spaces as separators", async () => {
+		const { code } = await runWith(["dedupe", "", "octocat octocat  monalisa"]);
+		expect(code).toBe(0);
+		const index = await readFile(path.join(cwd, "dedupe", "src/index.ts"), "utf8");
+		expect(index).toContain('allowlist: ["octocat","monalisa"]');
+	});
+
+	it("prints npm commands when started with npm", async () => {
+		const output = new PassThrough();
+		let text = "";
+		output.on("data", (chunk) => {
+			text += chunk;
+		});
+		const code = await run({
+			argv: ["npm-project"],
+			input: Readable.from(["\n", "\n", "octocat\n"]),
+			output,
+			cwd,
+			userAgent: "npm/11.0.0 node/v24",
+		});
+		expect(code).toBe(0);
+		expect(text).toContain("npm run dev");
+		expect(text).toContain("npx wrangler secret put GITHUB_CLIENT_ID");
+	});
+
 	it("refuses a non-empty directory", async () => {
 		await mkdir(path.join(cwd, "taken"));
 		await writeFile(path.join(cwd, "taken", "file.txt"), "x");

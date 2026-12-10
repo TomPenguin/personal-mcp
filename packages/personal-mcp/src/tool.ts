@@ -58,7 +58,7 @@ export function defineTool<Input extends StandardSchemaWithJSON | undefined = un
 	return definition;
 }
 
-function toCallToolResult(output: ToolOutput): CallToolResult {
+export function toCallToolResult(output: ToolOutput): CallToolResult {
 	if (typeof output === "string") {
 		return { content: [{ type: "text", text: output }] };
 	}

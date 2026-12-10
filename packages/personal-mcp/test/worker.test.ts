@@ -359,6 +359,32 @@ describe("createPersonalMcp", () => {
 		expect(response.headers.get("Location")).toBeNull();
 	});
 
+	it("rejects a COOKIE_ENCRYPTION_KEY shorter than 32 characters", async () => {
+		const response = await worker.fetch(
+			new Request(`${ORIGIN}/authorize?response_type=code&client_id=x`),
+			makeEnv({ COOKIE_ENCRYPTION_KEY: "short" }),
+			makeCtx(),
+		);
+		expect(response.status).toBe(500);
+		expect(console.error).toHaveBeenCalledWith(expect.stringContaining("at least 32 characters"));
+	});
+
+	it("uses MCP_RESOURCE as the resource when it is set", async () => {
+		const response = await worker.fetch(
+			new Request("https://mcp.example.com/.well-known/oauth-protected-resource/mcp"),
+			makeEnv({ MCP_RESOURCE: "https://mcp.example.com/mcp" }),
+			makeCtx(),
+		);
+		expect(await response.json()).toMatchObject({ resource: "https://mcp.example.com/mcp" });
+	});
+
+	it("shows an error page for a malformed authorization request", async () => {
+		const response = await worker.fetch(new Request(`${ORIGIN}/authorize?client_id=unknown`), env, makeCtx());
+		expect(response.status).toBe(400);
+		expect(response.headers.get("Content-Type")).toContain("text/html");
+		expect(response.headers.get("Location")).toBeNull();
+	});
+
 	it("reports missing secrets without starting the sign-in", async () => {
 		const response = await worker.fetch(
 			new Request(`${ORIGIN}/authorize?response_type=code&client_id=x`),
