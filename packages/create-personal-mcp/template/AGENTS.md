@@ -50,6 +50,8 @@ export const searchNotes = defineTool({
 - `context.env`: bindings and secrets, such as API keys.
 - `context.link(path)`: a link to one of your routes that identifies the user to it.
 
+Write all code comments in English, in tools, tests and every other file you add or change.
+
 ## Test every tool
 
 Each tool has a test that calls it as a function, without signing in or starting a server:

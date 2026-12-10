@@ -61,10 +61,11 @@ pnpm test:template   # generate a project, add a tool, run its checks, build it 
 | No import cycles or undeclared dependencies | `eslint-plugin-import-x` |
 | Small functions | `complexity`, `max-depth`, `max-params` |
 | Reasons for disable comments | `@eslint-community/eslint-comments` |
+| English comments, strings, docs and YAML | `english/only` (local rule in `tools/eslint-config`) |
 
 ## Comments and text
 
-- All text is English: code, comments, docs, messages, and pages.
+- Write all code comments in English. All other text is English too: strings, docs, messages, pages, and YAML files. `pnpm lint` enforces this with the `english/only` rule in `tools/eslint-config/english-only.js`, which reports Japanese and other CJK characters, including full-width symbols, in code, Markdown and YAML files. Write non-English test samples as escapes such as `"\u{65E5}"`.
 - Comments and docs describe what the code does and how to use it. They do not describe history, decisions or alternatives.
 - Every public API has JSDoc: what it does, whether each option is required and its default, and what happens on failure. Main functions have an `@example`.
 

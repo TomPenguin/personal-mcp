@@ -10,7 +10,10 @@ import security from "eslint-plugin-security";
 import unicorn from "eslint-plugin-unicorn";
 import globals from "globals";
 import { configs as tseslintConfigs } from "typescript-eslint";
+import markdown from "@eslint/markdown";
+import yml from "eslint-plugin-yml";
 import { defineConfig } from "eslint/config";
+import { english } from "./english-only.js";
 
 /** Code that talks to the outside world: network, crypto, clock, environment, console, files. */
 const BOUNDARIES = [
@@ -33,8 +36,25 @@ const DEV_IMPORT_BAN = {
 	],
 };
 
+/** JavaScript and TypeScript files. The code rules below apply only to these. */
+const CODE = ["**/*.{js,mjs,cjs,ts,mts,cts}"];
+
+/**
+ * Limits every config in `configs` to code files, so Markdown and YAML files only get their own rules.
+ * @param {readonly import("eslint").Linter.Config[]} configs
+ */
+const forCode = (configs) => configs.map((config) => ({ ...config, files: config.files ?? CODE }));
+
 export default defineConfig(
-	{ ignores: ["**/node_modules/**", "**/dist/**", "**/.cloudflare/**", "**/coverage/**", "**/*.d.ts"] },
+	{ ignores: ["**/node_modules/**", "**/dist/**", "**/.cloudflare/**", "**/coverage/**", "**/*.d.ts", "pnpm-lock.yaml", "**/CHANGELOG.md"] },
+	{
+		// All text is English: comments, strings and templates in code, and Markdown and YAML files.
+		plugins: { english },
+		rules: { "english/only": "error" },
+	},
+	{ files: ["**/*.md"], plugins: { markdown }, language: "markdown/commonmark", rules: { "english/only": "error" } },
+	{ files: ["**/*.{yml,yaml}"], plugins: { yml }, language: "yml/yaml", rules: { "english/only": "error" } },
+	...forCode([
 	js.configs.recommended,
 	...tseslintConfigs.strictTypeChecked,
 	...tseslintConfigs.stylisticTypeChecked,
@@ -175,5 +195,6 @@ export default defineConfig(
 			"import-x/no-extraneous-dependencies": "off",
 			"@typescript-eslint/consistent-type-imports": "off",
 		},
-	},
+	}
+	]),
 );
