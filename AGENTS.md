@@ -10,6 +10,7 @@ Rules for AI coding agents and contributors working on this repository.
 | `packages/create-personal-mcp` | The CLI: creates a project from `template/`, adds tools (`add-tool`) and checks a project before deployment (`check`). |
 | `packages/create-personal-mcp/template` | The project users get. It has its own `AGENTS.md` for agents working in generated projects. |
 | `tools/eslint-config` | The lint configuration, re-exported by `eslint.config.js`. |
+| `tools/test-guard` | The comparison behind `scripts/check-test-changes.mjs`, which finds tests that a pull request removed or weakened. |
 | `scripts` | Repository checks: the generated project and the published builds. |
 
 Scope: the packages provide only a safe base: sign-in, the allowlist, the approval page, the MCP endpoints, tool call records, rate limits and the testing and local-development helpers. Users write their own tools in their own projects. API keys for tools are Cloudflare secrets that users set; this repository never stores or handles them.
@@ -84,7 +85,9 @@ pnpm test:template   # generate a project, add a tool, run its checks, build it 
 - Keep dependencies minimal. Prefer web standard and Node.js built-in APIs.
 - Every new dependency needs a reason in the pull request. Lint, build and test tools are root development dependencies.
 - `agents`, `@modelcontextprotocol/server` and `@cloudflare/workers-oauth-provider` are dependencies of the library; `zod` is a peer dependency.
-- Dependabot opens weekly pull requests. Related packages are grouped for minor and patch updates; each major update arrives in its own pull request. Nothing is merged automatically; a pull request is merged only after the full CI passes.
+- Dependabot opens weekly pull requests. Related packages are grouped for minor and patch updates; each major update arrives in its own pull request.
+- Dependabot pull requests that change only `package.json` files, `pnpm-lock.yaml` and `.github` workflow or Dependabot files merge automatically, majors included, once the required check `ci-ok` passes. `ci-ok` passes only when the full CI and `test-guard` pass. A push by anyone else turns auto-merge off. A person reviews and merges every other pull request.
+- `test-guard` fails a pull request that removes or weakens tests compared with the base branch: a deleted test file, fewer tests that run, a lower coverage threshold in a `vitest.config.ts`, or more `eslint-disable` comments. Only a person may accept such a change, by adding the label `allow-test-change`. Agents never add it.
 
 ## Keep in sync
 

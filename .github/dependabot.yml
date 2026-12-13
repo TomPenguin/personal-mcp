@@ -1,4 +1,5 @@
-# Weekly dependency updates. Nothing is merged automatically: CI must pass and a person merges.
+# Weekly dependency updates. Pull requests that change only dependency files merge automatically once
+# the required check ci-ok passes (see .github/workflows/dependabot-auto-merge.yml).
 # Versions written into generated projects come from the devDependencies of
 # packages/create-personal-mcp, so they are updated here too.
 version: 2

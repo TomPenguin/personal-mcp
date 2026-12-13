@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    # Labels are included so that adding or removing allow-test-change runs the checks again.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
   workflow_call:
@@ -62,3 +64,58 @@ jobs:
 
       - name: Generated project (GitHub files, add-tool, type check, tests, production build, pre-deploy check)
         run: pnpm test:template
+
+  test-guard:
+    name: test-guard
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check out and install the base branch
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
+          pnpm --dir "$RUNNER_TEMP/base" install --frozen-lockfile
+
+      # The guard of the base branch is used when it has one, so a pull request cannot change the guard that checks it.
+      - name: No test removed or weakened (a person can accept it with the label allow-test-change)
+        env:
+          ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'allow-test-change') }}
+        run: |
+          guard="$RUNNER_TEMP/base/scripts/check-test-changes.mjs"
+          if [ ! -f "$guard" ]; then guard=scripts/check-test-changes.mjs; fi
+          allow=()
+          if [ "$ALLOW" = "true" ]; then allow=(--allow); fi
+          node "$guard" --base "$RUNNER_TEMP/base" --head "$GITHUB_WORKSPACE" "${allow[@]}"
+
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [check, test-guard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          CHECK: ${{ needs.check.result }}
+          GUARD: ${{ needs.test-guard.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "check: $CHECK, test-guard: $GUARD"
+          if [ "$CHECK" != "success" ]; then exit 1; fi
+          if [ "$GUARD" != "success" ] && { [ "$EVENT" = "pull_request" ] || [ "$GUARD" != "skipped" ]; }; then exit 1; fi
