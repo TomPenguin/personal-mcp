@@ -75,7 +75,7 @@ export default defineConfig(
 			parserOptions: {
 				projectService: {
 					// Build and test configs of the packages sit outside the packages' tsconfig.
-					allowDefaultProject: ["scripts/*.mjs", "eslint.config.js", "tools/eslint-config/*.js", "packages/*/*.config.ts"],
+					allowDefaultProject: ["scripts/*.mjs", "eslint.config.js", "tools/eslint-config/*.js", "tools/test-guard/*.js", "packages/*/*.config.ts"],
 					maximumDefaultProjectFileMatchCount_THIS_WILL_SLOW_DOWN_LINTING: 16,
 				},
 			},

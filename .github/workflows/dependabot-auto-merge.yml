@@ -1,0 +1,75 @@
+# Turns on auto-merge for Dependabot pull requests that change only dependency files.
+# GitHub merges them once the required checks pass. Any other pull request is left to a person.
+# When someone other than Dependabot pushes to a Dependabot pull request, auto-merge is turned off again.
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  enable:
+    name: Enable auto-merge
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Read the Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check the ecosystem and the changed files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          DEPENDENCIES: ${{ steps.metadata.outputs.dependency-names }}
+        run: |
+          echo "Ecosystem: $ECOSYSTEM, update: $UPDATE_TYPE, dependencies: $DEPENDENCIES"
+          case "$ECOSYSTEM" in
+            npm_and_yarn | github_actions) ;;
+            *) echo "::error::Unexpected ecosystem $ECOSYSTEM; auto-merge is not turned on."; exit 1 ;;
+          esac
+          files=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename')
+          echo "Changed files:"
+          echo "$files"
+          if [ -z "$files" ]; then echo "::error::No changed files were found."; exit 1; fi
+          disallowed=$(echo "$files" | grep -Ev '^((.+/)?package\.json|pnpm-lock\.yaml|\.github/(dependabot\.yml|workflows/[^/]+\.ya?ml|actions/.+))$' || true)
+          if [ -n "$disallowed" ]; then
+            echo "::error::Files other than dependency files changed, so a person merges this pull request:"
+            echo "$disallowed"
+            exit 1
+          fi
+
+      - name: Turn on auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --auto --squash "$URL"
+
+  disable:
+    name: Disable auto-merge after a push by someone else
+    if: github.event.action == 'synchronize' && github.event.pull_request.user.login == 'dependabot[bot]' && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Turn off auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          URL: ${{ github.event.pull_request.html_url }}
+        run: gh pr merge --disable-auto "$URL" || echo "Auto-merge was not on."

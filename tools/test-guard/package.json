@@ -1,0 +1,12 @@
+{
+  "name": "@personal-mcp/test-guard",
+  "private": true,
+  "type": "module",
+  "description": "Compares the tests of a pull request with its base branch and reports tests that were removed or weakened.",
+  "exports": {
+    ".": "./index.js"
+  },
+  "scripts": {
+    "test": "vitest run"
+  }
+}
