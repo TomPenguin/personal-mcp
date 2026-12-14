@@ -47,9 +47,9 @@
     "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "^2.0.1",
-    "@cloudflare/vitest-plugin": "^1.11.1",
-    "cf": "^1.0.0",
+    "@cloudflare/vite-plugin": "^2.0.3",
+    "@cloudflare/vitest-plugin": "^1.11.3",
+    "cf": "^1.1.0",
     "tsdown": "^0.23.9",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
